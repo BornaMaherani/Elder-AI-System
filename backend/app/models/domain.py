@@ -1,7 +1,7 @@
 import enum
 from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, CheckConstraint, Column, DateTime, Enum, ForeignKey, Index, Integer, String, Text, text
+from sqlalchemy import Boolean, CheckConstraint, Column, DateTime, Enum, ForeignKey, Index, Integer, String, Text, text, true
 from sqlalchemy.orm import relationship
 
 from app.db.database import Base, UtcDateTime
@@ -22,6 +22,7 @@ class ServiceRequestStatus(str, enum.Enum):
     CONFIRMED = "Confirmed"
     IN_PROGRESS = "In Progress"
     COMPLETED = "Completed"
+    REJECTED = "Rejected"
     CANCELLED = "Cancelled"
 
 
@@ -111,12 +112,18 @@ class CaregiverProfile(Base):
     approx_zone = Column(String(100), nullable=False)
     available_slots = Column(Text, nullable=False)
     booked_slots = Column(Text, default="", nullable=False)
+    is_active = Column(Boolean, default=True, server_default=true(), nullable=False)
 
     user = relationship("User", back_populates="caregiver_profile")
 
 
 class ServiceRequest(Base):
     __tablename__ = "service_requests"
+    __table_args__ = (
+        Index("ix_service_requests_family_status", "family_user_id", "status", "id"),
+        Index("ix_service_requests_caregiver_status", "caregiver_user_id", "status", "id"),
+        Index("ix_service_requests_recipient", "recipient_id", "id"),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
     recipient_id = Column(Integer, ForeignKey("care_recipients.id"), nullable=False)
@@ -127,8 +134,13 @@ class ServiceRequest(Base):
     ends_at = Column(UtcDateTime(), nullable=True)
     notes = Column(Text, nullable=True)
     status = Column(Enum(ServiceRequestStatus), default=ServiceRequestStatus.SUBMITTED, nullable=False)
+    status_reason = Column(Text, nullable=True)
     created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+    recipient = relationship("CareRecipient")
+    family_user = relationship("User", foreign_keys=[family_user_id])
+    caregiver_user = relationship("User", foreign_keys=[caregiver_user_id])
 
 
 _booked_statuses = text("status IN ('CONFIRMED', 'IN_PROGRESS', 'COMPLETED')")
