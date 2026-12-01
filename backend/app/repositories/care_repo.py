@@ -1,8 +1,8 @@
 from datetime import datetime
-from typing import List, Optional
-from sqlalchemy import and_, or_, select, update
+from typing import Dict, List, Optional, Sequence
+from sqlalchemy import and_, exists, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.models.domain import (
     BOOKING_STATUSES,
@@ -12,14 +12,19 @@ from app.models.domain import (
     DailyTask,
     Review,
     ServiceRequest,
+    ServiceRequestStatus,
     TaskPriority,
     TaskStatus,
-    ServiceRequestStatus,
     User,
+    UserRole,
 )
 
 
 class BookingConflict(Exception):
+    pass
+
+
+class DuplicateUsername(Exception):
     pass
 
 
@@ -85,50 +90,243 @@ class CareRepository:
         self.db.add(profile)
         self.db.commit()
         self.db.refresh(profile)
-        return profile
+        return self.get_caregiver_profile_by_user(profile.user_id) or profile
+
+    def save_caregiver_profile(
+        self, profile: CaregiverProfile, user: Optional[User] = None
+    ) -> CaregiverProfile:
+        if user is not None:
+            self.db.add(user)
+        self.db.add(profile)
+        self.db.commit()
+        self.db.refresh(profile)
+        return self.get_caregiver_profile_by_user(profile.user_id) or profile
+
+    def create_caregiver_with_account(
+        self,
+        *,
+        username: str,
+        password_hash: str,
+        full_name: str,
+        phone: Optional[str],
+        skills: str,
+        experience_years: int,
+        approx_zone: str,
+        available_slots: str,
+        is_active: bool = True,
+    ) -> CaregiverProfile:
+        user = User(
+            username=username,
+            password_hash=password_hash,
+            role=UserRole.CAREGIVER,
+            full_name=full_name,
+            phone=phone,
+        )
+        self.db.add(user)
+        try:
+            self.db.flush()
+            profile = CaregiverProfile(
+                user_id=user.id,
+                skills=skills,
+                experience_years=experience_years,
+                approx_zone=approx_zone,
+                available_slots=available_slots,
+                booked_slots="",
+                is_active=is_active,
+            )
+            self.db.add(profile)
+            self.db.commit()
+        except IntegrityError as exc:
+            self.db.rollback()
+            error = str(exc.orig).lower()
+            if "username" in error or "ix_users_username" in error or "users.username" in error:
+                raise DuplicateUsername from exc
+            raise
+        return self.get_caregiver_profile_by_user(user.id) or profile
 
     def get_caregiver_profile_by_user(self, user_id: int) -> Optional[CaregiverProfile]:
-        return self.db.scalar(select(CaregiverProfile).where(CaregiverProfile.user_id == user_id))
+        return self.db.scalar(
+            select(CaregiverProfile)
+            .options(joinedload(CaregiverProfile.user))
+            .where(CaregiverProfile.user_id == user_id)
+        )
 
     def list_all_caregivers(self) -> List[CaregiverProfile]:
-        return list(self.db.scalars(select(CaregiverProfile)).all())
+        return list(
+            self.db.scalars(
+                select(CaregiverProfile)
+                .options(joinedload(CaregiverProfile.user))
+                .order_by(CaregiverProfile.user_id.asc())
+            ).all()
+        )
+
+    def list_caregivers(
+        self,
+        *,
+        is_active: Optional[bool] = None,
+        min_experience: Optional[int] = None,
+        starts_at: Optional[datetime] = None,
+        ends_at: Optional[datetime] = None,
+    ) -> List[CaregiverProfile]:
+        stmt = (
+            select(CaregiverProfile)
+            .join(User, CaregiverProfile.user_id == User.id)
+            .options(joinedload(CaregiverProfile.user))
+            .where(User.role == UserRole.CAREGIVER)
+        )
+        if is_active is not None:
+            stmt = stmt.where(CaregiverProfile.is_active.is_(is_active))
+        if min_experience is not None:
+            stmt = stmt.where(CaregiverProfile.experience_years >= min_experience)
+        if starts_at is not None and ends_at is not None:
+            overlapping = exists(
+                select(ServiceRequest.id).where(
+                    ServiceRequest.caregiver_user_id == CaregiverProfile.user_id,
+                    ServiceRequest.status.in_(BOOKING_STATUSES),
+                    ServiceRequest.starts_at.is_not(None),
+                    ServiceRequest.ends_at.is_not(None),
+                    ServiceRequest.starts_at < ends_at,
+                    ServiceRequest.ends_at > starts_at,
+                )
+            )
+            stmt = stmt.where(~overlapping)
+        return list(
+            self.db.scalars(
+                stmt.order_by(CaregiverProfile.experience_years.desc(), CaregiverProfile.user_id.asc())
+            ).all()
+        )
+
+    def get_booked_slots_for_caregivers(self, caregiver_user_ids: Sequence[int]) -> Dict[int, List[str]]:
+        if not caregiver_user_ids:
+            return {}
+        rows = self.db.execute(
+            select(ServiceRequest.caregiver_user_id, ServiceRequest.scheduled_slot)
+            .where(
+                ServiceRequest.caregiver_user_id.in_(caregiver_user_ids),
+                ServiceRequest.status.in_(BOOKING_STATUSES),
+            )
+            .order_by(ServiceRequest.id.asc())
+        ).all()
+        result: Dict[int, List[str]] = {cid: [] for cid in caregiver_user_ids}
+        for caregiver_id, slot in rows:
+            result[caregiver_id].append(slot)
+        return result
+
+    @staticmethod
+    def _service_request_query():
+        return select(ServiceRequest).options(
+            joinedload(ServiceRequest.recipient),
+            joinedload(ServiceRequest.family_user),
+            joinedload(ServiceRequest.caregiver_user).joinedload(User.caregiver_profile),
+        )
 
     def create_service_request(self, req: ServiceRequest) -> ServiceRequest:
         self.db.add(req)
         self.db.commit()
         self.db.refresh(req)
-        return req
+        return self.get_service_request(req.id) or req
 
-    def get_service_request(self, request_id: int) -> Optional[ServiceRequest]:
-        return self.db.scalar(select(ServiceRequest).where(ServiceRequest.id == request_id))
+    def get_service_request(
+        self, request_id: int, *, for_update: bool = False
+    ) -> Optional[ServiceRequest]:
+        stmt = self._service_request_query().where(ServiceRequest.id == request_id)
+        if for_update:
+            if self.db.get_bind().dialect.name == "sqlite":
+                self.db.execute(
+                    update(ServiceRequest)
+                    .where(ServiceRequest.id == request_id)
+                    .values(scheduled_slot=ServiceRequest.scheduled_slot)
+                    .execution_options(synchronize_session=False)
+                )
+            else:
+                stmt = stmt.with_for_update(of=ServiceRequest)
+            stmt = stmt.execution_options(populate_existing=True)
+        return self.db.scalar(stmt)
 
-    def list_service_requests(self) -> List[ServiceRequest]:
-        return list(self.db.scalars(select(ServiceRequest)).all())
+    def list_service_requests(
+        self,
+        *,
+        family_user_id: Optional[int] = None,
+        caregiver_user_id: Optional[int] = None,
+        recipient_id: Optional[int] = None,
+        statuses: Optional[Sequence[ServiceRequestStatus]] = None,
+        order_chronological: bool = False,
+    ) -> List[ServiceRequest]:
+        stmt = self._service_request_query()
+        if family_user_id is not None:
+            stmt = stmt.where(ServiceRequest.family_user_id == family_user_id)
+        if caregiver_user_id is not None:
+            stmt = stmt.where(ServiceRequest.caregiver_user_id == caregiver_user_id)
+        if recipient_id is not None:
+            stmt = stmt.where(ServiceRequest.recipient_id == recipient_id)
+        if statuses is not None:
+            stmt = stmt.where(ServiceRequest.status.in_(statuses))
+        if order_chronological:
+            stmt = stmt.order_by(
+                ServiceRequest.starts_at.is_(None).asc(),
+                ServiceRequest.starts_at.asc(),
+                ServiceRequest.created_at.asc(),
+                ServiceRequest.id.asc(),
+            )
+        else:
+            stmt = stmt.order_by(ServiceRequest.created_at.desc(), ServiceRequest.id.desc())
+        return list(self.db.scalars(stmt).all())
 
     def is_slot_booked(
-        self, caregiver_user_id: int, scheduled_slot: str,
-        starts_at: Optional[datetime], ends_at: Optional[datetime],
+        self,
+        caregiver_user_id: int,
+        scheduled_slot: str,
+        starts_at: Optional[datetime],
+        ends_at: Optional[datetime],
+        *,
+        exclude_request_id: Optional[int] = None,
     ) -> bool:
-        conflicts = ServiceRequest.scheduled_slot == scheduled_slot
+        conflicts = func.lower(ServiceRequest.scheduled_slot) == scheduled_slot.lower()
         if starts_at is not None and ends_at is not None:
             conflicts = or_(
                 conflicts,
-                and_(ServiceRequest.starts_at < ends_at, ServiceRequest.ends_at > starts_at),
+                and_(
+                    ServiceRequest.starts_at.is_not(None),
+                    ServiceRequest.ends_at.is_not(None),
+                    ServiceRequest.starts_at < ends_at,
+                    ServiceRequest.ends_at > starts_at,
+                ),
             )
-        return self.db.scalar(
-            select(ServiceRequest.id).where(
-                ServiceRequest.caregiver_user_id == caregiver_user_id,
-                ServiceRequest.status.in_(BOOKING_STATUSES),
-                conflicts,
-            ).limit(1)
-        ) is not None
+        stmt = select(ServiceRequest.id).where(
+            ServiceRequest.caregiver_user_id == caregiver_user_id,
+            ServiceRequest.status.in_(BOOKING_STATUSES),
+            conflicts,
+        )
+        if exclude_request_id is not None:
+            stmt = stmt.where(ServiceRequest.id != exclude_request_id)
+        return self.db.scalar(stmt.limit(1)) is not None
 
     def save_service_request(self, req: ServiceRequest) -> ServiceRequest:
-        profile = self.db.scalar(
-            select(CaregiverProfile)
-            .where(CaregiverProfile.user_id == req.caregiver_user_id)
-            .with_for_update()
-        )
+        if self.db.get_bind().dialect.name == "sqlite":
+            self.db.execute(
+                update(CaregiverProfile)
+                .where(CaregiverProfile.user_id == req.caregiver_user_id)
+                .values(booked_slots=CaregiverProfile.booked_slots)
+                .execution_options(synchronize_session=False)
+            )
+            profile = self.db.scalar(
+                select(CaregiverProfile).where(CaregiverProfile.user_id == req.caregiver_user_id)
+            )
+        else:
+            profile = self.db.scalar(
+                select(CaregiverProfile)
+                .where(CaregiverProfile.user_id == req.caregiver_user_id)
+                .with_for_update()
+            )
+        if req.status in BOOKING_STATUSES and self.is_slot_booked(
+            req.caregiver_user_id,
+            req.scheduled_slot,
+            req.starts_at,
+            req.ends_at,
+            exclude_request_id=req.id,
+        ):
+            self.db.rollback()
+            raise BookingConflict
         self.db.add(req)
         try:
             self.db.flush()
@@ -155,7 +353,7 @@ class CareRepository:
             profile.booked_slots = ",".join(active_slots)
         self.db.commit()
         self.db.refresh(req)
-        return req
+        return self.get_service_request(req.id) or req
 
     def create_task(self, task: DailyTask) -> DailyTask:
         self.db.add(task)

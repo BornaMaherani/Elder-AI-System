@@ -61,4 +61,6 @@ def get_auth_service(db: Session = Depends(get_db)) -> AuthService:
 
 
 def get_care_service(db: Session = Depends(get_db)) -> CareCoordinationService:
-    return CareCoordinationService(CareRepository(db), MockAIAdapter(), notif_singleton)
+    return CareCoordinationService(
+        CareRepository(db), MockAIAdapter(), notif_singleton, UserRepository(db)
+    )
