@@ -1,8 +1,8 @@
 from datetime import datetime
 from typing import List, Optional
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, or_, select, update
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from app.models.domain import (
     BOOKING_STATUSES,
@@ -14,6 +14,8 @@ from app.models.domain import (
     ServiceRequest,
     TaskPriority,
     TaskStatus,
+    ServiceRequestStatus,
+    User,
 )
 
 
@@ -25,7 +27,7 @@ class CareRepository:
     def __init__(self, db: Session):
         self.db = db
 
-    def create_recipient(self, recipient: CareRecipient) -> CareRecipient:
+    def save_recipient(self, recipient: CareRecipient) -> CareRecipient:
         self.db.add(recipient)
         self.db.commit()
         self.db.refresh(recipient)
@@ -38,8 +40,46 @@ class CareRepository:
         return list(
             self.db.scalars(
                 select(CareRecipient).where(CareRecipient.family_user_id == family_user_id)
+                .options(selectinload(CareRecipient.contacts))
+                .order_by(CareRecipient.id)
             ).all()
         )
+
+    def lock_recipient_contacts(self, recipient: CareRecipient) -> None:
+        if self.db.get_bind().dialect.name == "sqlite":
+            # Acquire the write lock before counting or replacing contact rows.
+            self.db.execute(
+                update(CareRecipient).where(CareRecipient.id == recipient.id)
+                .values(emergency_contacts=CareRecipient.emergency_contacts)
+                .execution_options(synchronize_session=False)
+            )
+        else:
+            self.db.execute(
+                select(CareRecipient.id).where(CareRecipient.id == recipient.id).with_for_update()
+            )
+        self.db.refresh(recipient, ["contacts"])
+
+    @staticmethod
+    def _caregiver_assignments(recipient_id, caregiver_id, *, include_completed: bool):
+        statuses = BOOKING_STATUSES if include_completed else (
+            ServiceRequestStatus.CONFIRMED, ServiceRequestStatus.IN_PROGRESS,
+        )
+        return select(ServiceRequest.id).where(
+            ServiceRequest.recipient_id == recipient_id,
+            ServiceRequest.caregiver_user_id == caregiver_id,
+            ServiceRequest.status.in_(statuses),
+        )
+
+    def has_caregiver_assignment(
+        self, recipient_id: int, caregiver_id: int, *, include_completed: bool = False,
+    ) -> bool:
+        statement = self._caregiver_assignments(
+            recipient_id, caregiver_id, include_completed=include_completed,
+        )
+        return self.db.scalar(statement.limit(1)) is not None
+
+    def get_responsible_user(self, user_id: int) -> Optional[User]:
+        return self.db.get(User, user_id)
 
     def upsert_caregiver_profile(self, profile: CaregiverProfile) -> CaregiverProfile:
         self.db.add(profile)
@@ -123,8 +163,51 @@ class CareRepository:
         self.db.refresh(task)
         return task
 
-    def get_task(self, task_id: int) -> Optional[DailyTask]:
-        return self.db.scalar(select(DailyTask).where(DailyTask.id == task_id))
+    def get_task(self, task_id: int, *, for_update: bool = False) -> Optional[DailyTask]:
+        statement = select(DailyTask).where(DailyTask.id == task_id)
+        if for_update:
+            if self.db.get_bind().dialect.name == "sqlite":
+                self.db.execute(
+                    update(DailyTask).where(DailyTask.id == task_id).values(title=DailyTask.title)
+                    .execution_options(synchronize_session=False)
+                )
+            statement = statement.with_for_update().execution_options(populate_existing=True)
+        return self.db.scalar(statement)
+
+    def list_tasks(
+        self, *, recipient_id: int | None = None, responsible_id: int | None = None,
+        family_owner_id: int | None = None, caregiver_id: int | None = None,
+        start: datetime | None = None, end: datetime | None = None,
+        execution_status: TaskStatus | None = None,
+    ) -> list[DailyTask]:
+        statement = select(DailyTask)
+        if recipient_id is not None:
+            statement = statement.where(DailyTask.recipient_id == recipient_id)
+        if responsible_id is not None:
+            statement = statement.where(DailyTask.assigned_caregiver_id == responsible_id)
+        if family_owner_id is not None:
+            statement = statement.join(CareRecipient).where(CareRecipient.family_user_id == family_owner_id)
+        if caregiver_id is not None:
+            assignment = self._caregiver_assignments(
+                DailyTask.recipient_id, caregiver_id, include_completed=True,
+            )
+            statement = statement.where(assignment.exists())
+        if start is not None:
+            statement = statement.where(DailyTask.due_time >= start)
+        if end is not None:
+            statement = statement.where(DailyTask.due_time < end)
+        if execution_status is not None:
+            statement = statement.where(DailyTask.status == execution_status)
+        return list(self.db.scalars(statement.order_by(DailyTask.due_time, DailyTask.id)))
+
+    def has_task_time_conflict(self, task: DailyTask) -> bool:
+        return self.db.scalar(
+            select(DailyTask.id).where(
+                DailyTask.assigned_caregiver_id == task.assigned_caregiver_id,
+                DailyTask.due_time == task.due_time,
+                DailyTask.id != task.id,
+            ).limit(1)
+        ) is not None
 
     def save_task(self, task: DailyTask) -> DailyTask:
         self.db.add(task)

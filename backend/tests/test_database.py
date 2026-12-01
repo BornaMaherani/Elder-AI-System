@@ -55,13 +55,14 @@ def test_existing_kan23_database_is_upgraded_in_place(binding):
         """))
         conn.execute(text("""
             INSERT INTO care_recipients (family_user_id, full_name, age, emergency_contacts, created_at)
-            VALUES (1, 'Legacy Recipient', 80, '0000000000', '2026-12-01 09:00:00')
+            VALUES (1, 'Legacy Recipient', 80, 'Old contact: ۲۰۲-۵۵۵-۰۱۰۰', '2026-12-01 09:00:00'),
+                   (1, 'Legacy Missing Phone', 81, 'Unstructured notes', '2026-12-01 09:00:00')
         """))
         conn.execute(text("""
             INSERT INTO daily_tasks
                 (recipient_id, assigned_caregiver_id, title, task_type, due_time, priority, status,
                  delay_alert_sent, last_updated_at, last_updated_by_id)
-            VALUES (1, 2, 'Walk', 'walk', '2026-12-02 09:00:00', 'NORMAL', 'COMPLETED', 0,
+            VALUES (1, 2, 'Legacy medication', 'medication', '2026-12-02 09:00:00', 'NORMAL', 'COMPLETED', 0,
                     '2026-12-02 10:00:00', 2)
         """))
     command.upgrade(config, "head")
@@ -73,6 +74,13 @@ def test_existing_kan23_database_is_upgraded_in_place(binding):
         assert conn.execute(text(
             "SELECT status, changed_by_user_id FROM task_status_events"
         )).one() == ("COMPLETED", 2)
+        assert conn.execute(text(
+            "SELECT recipient_id, phone, contact_type FROM care_contacts"
+        )).one() == (1, "2025550100", "emergency")
+        assert conn.scalar(text("SELECT medication_name FROM daily_tasks WHERE id=1")) == "Legacy medication"
+        assert conn.scalar(text(
+            "SELECT emergency_contacts FROM care_recipients WHERE id=2"
+        )) == "Unstructured notes"
 
 
 def test_migrated_app_preserves_routes_and_enforces_calendar_constraints(binding):
@@ -125,7 +133,7 @@ def test_migrated_app_preserves_routes_and_enforces_calendar_constraints(binding
 
         response = client.post("/api/tasks", headers=family, json={
             "recipient_id": recipient, "assigned_caregiver_id": caregiver_id,
-            "title": "Walk", "task_type": "walk", "due_time": "2026-12-02T09:00:00Z",
+            "title": "Walk", "task_type": "walk", "due_time": "2020-12-02T09:00:00Z",
         })
         assert response.status_code == 201, response.text
         task_id = response.json()["id"]

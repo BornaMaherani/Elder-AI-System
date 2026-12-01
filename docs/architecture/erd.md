@@ -1,12 +1,13 @@
 # ERD پایگاه دادهٔ مراقبت خانگی
 
-این نمودار ساختار اجراشده پس از یکپارچه‌سازی با KAN-23 را نشان می‌دهد. مدل‌های برنامه در `app/models/domain.py` و مهاجرت‌ها در `backend/migrations/versions` قرار دارند.
+این نمودار ساختار اجراشده پس از KAN-28 را نشان می‌دهد. مدل‌های برنامه در `backend/app/models/domain.py` و مهاجرت‌ها در `backend/migrations/versions` قرار دارند.
 
 [نسخهٔ تصویری ERD](erd.svg)
 
 ```mermaid
 erDiagram
     users ||..o{ care_recipients : owns
+    care_recipients ||..o{ care_contacts : includes
     users ||..o| caregiver_profiles : has
     care_recipients ||..o{ service_requests : requested_for
     users ||..o{ service_requests : submits
@@ -49,8 +50,18 @@ erDiagram
         int age
         text care_needs
         text daily_routine
+        text required_activities
         text emergency_contacts
         datetime created_at
+    }
+
+    care_contacts {
+        int id PK
+        int recipient_id FK
+        string full_name
+        string phone
+        string relationship_to_recipient
+        string contact_type
     }
 
     caregiver_profiles {
@@ -80,6 +91,8 @@ erDiagram
         string title
         string task_type
         datetime due_time
+        string medication_name
+        text instructions
         enum priority
         enum status
         boolean delay_alert_sent
@@ -127,8 +140,9 @@ erDiagram
 | مالکیت پرونده | درخواست باید به همان خانوادهٔ مالک پرونده متصل باشد. PostgreSQL این رابطه را با کلید خارجی مرکب و SQLite آن را با تریگر کنترل می‌کند. کنترل نقش و دسترسی در مسیرهای فعلی API اعمال می‌شود. |
 | تقویم | بازه‌های دارای منطقهٔ زمانی به‌صورت UTC ذخیره می‌شوند. رزروهای هم‌نامِ یک مراقب یکتا هستند و بازه‌های دقیق رزروشده برای او نمی‌توانند هم‌پوشانی داشته باشند. بازه نیمه‌باز است و دو نوبت چسبیده مجازند. درخواست‌های قدیمی که فقط `scheduled_slot` دارند با همان عنوان کنترل می‌شوند. ستون `booked_slots` نمای سازگار با API است و هنگام تغییر وضعیت از درخواست‌ها بازسازی می‌شود. |
 | وظیفه و گزارش | وضعیت جاری در `daily_tasks` است. هر تغییر وضعیت هم‌زمان در `task_status_events` ثبت می‌شود. عامل خالی به معنی تغییر سیستمی است. مهاجرت، آخرین وضعیت قبلی را در صورت وجود زمان ثبت آن وارد تاریخچه می‌کند. گزارش خام در همان رابطهٔ پرونده و مراقب موجود باقی می‌ماند. |
-| مهاجرت | `kan23_base` ساختار KAN-23 را ایجاد می‌کند یا ساختار قبلی با همان ستون‌ها را می‌پذیرد. `care_schema` تاریخچه و قیود رزرو را اضافه می‌کند. پایگاه داده با مدل اولیهٔ جداگانهٔ شاخهٔ دیتابیس به بازبینی و انتقال دادهٔ مستقل نیاز دارد. |
+| مخاطبان و یادآوری دارو | هر ردیف `care_contacts` به یک پرونده تعلق دارد. برنامه و فعالیت موردنیاز در پرونده می‌ماند. نام دارو و دستور ثبت‌شده در مدل وظیفه نگهداری می‌شوند. |
+| مهاجرت | `kan23_base` ساختار KAN-23 را ایجاد می‌کند یا ساختار قبلی با همان ستون‌ها را می‌پذیرد. `care_schema` تاریخچه و قیود رزرو را اضافه می‌کند. `kan28_profiles_tasks` مخاطبان ساختاریافته، فعالیت‌ها و فیلدهای یادآوری را اضافه می‌کند. پایگاه داده با مدل اولیهٔ جداگانهٔ شاخهٔ دیتابیس به بازبینی و انتقال دادهٔ مستقل نیاز دارد. |
 
-ساختار `emergency_contacts`، `skills` و `available_slots` و مقادیر وضعیت درخواست مطابق قرارداد فعلی تیم حفظ شده‌اند. تفکیک رابطه‌ای این فیلدهای متنی و افزودن وضعیت مستقل رد درخواست به تغییر قرارداد نیاز دارد.
+فیلد `emergency_contacts` برای سازگاری با قرارداد فعلی حفظ شده و در ویرایش مخاطبان همگام می‌شود. ساختار مهارت و زمان آزاد مراقب و مقادیر وضعیت درخواست در محدودهٔ KAN-29 قرار دارند.
 
 ارتباط `username_lookup` یک پیوند منطقی است. گزارش امنیتی می‌تواند تلاش ورود با نام کاربری ناشناخته را هم ثبت کند و به همین دلیل ستون نام کاربری آن کلید خارجی ندارد.
