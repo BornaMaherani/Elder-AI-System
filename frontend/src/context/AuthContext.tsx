@@ -1,6 +1,6 @@
-import { createContext, useContext, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useState } from "react";
 import type { ReactNode } from "react";
-import { apiRequest } from "../services/apiClient";
+import { apiRequest, sessionExpiredEvent, write } from "../services/apiClient";
 import type { TokenResponse, User, UserRole } from "../types/api";
 
 interface RegisterInput {
@@ -13,60 +13,78 @@ interface RegisterInput {
 
 interface AuthContextValue {
   user: User | null;
-  token: string | null;
+  restoring: boolean;
+  restoredError: Error | null;
+  notice: string;
+  retry: () => void;
   login: (username: string, password: string) => Promise<User>;
-  register: (data: RegisterInput) => Promise<void>;
+  register: (data: RegisterInput) => Promise<User>;
   logout: () => void;
 }
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [token, setToken] = useState<string | null>(() =>
-    localStorage.getItem("access_token")
-  );
-  const [user, setUser] = useState<User | null>(() => {
-    const raw = localStorage.getItem("auth_user");
-    return raw ? (JSON.parse(raw) as User) : null;
-  });
+  const [user, setUser] = useState<User | null>(null);
+  const [restoring, setRestoring] = useState(() => Boolean(localStorage.getItem("access_token")));
+  const [restoredError, setRestoredError] = useState<Error | null>(null);
+  const [notice, setNotice] = useState("");
+  const [attempt, setAttempt] = useState(0);
 
-  const login = async (username: string, password: string): Promise<User> => {
-    const res = await apiRequest<TokenResponse>("/auth/login", {
-      method: "POST",
-      body: JSON.stringify({ username, password }),
-    });
-    localStorage.setItem("access_token", res.access_token);
-    localStorage.setItem("auth_user", JSON.stringify(res.user));
-    setToken(res.access_token);
-    setUser(res.user);
-    return res.user;
-  };
-
-  const register = async (data: RegisterInput): Promise<void> => {
-    await apiRequest<User>("/auth/register", {
-      method: "POST",
-      body: JSON.stringify(data),
-    });
-  };
-
-  const logout = () => {
+  const logout = useCallback(() => {
     localStorage.removeItem("access_token");
     localStorage.removeItem("auth_user");
-    setToken(null);
     setUser(null);
-  };
+    setRestoring(false);
+    setRestoredError(null);
+    setNotice("");
+  }, []);
 
-  return (
-    <AuthContext.Provider value={{ user, token, login, register, logout }}>
-      {children}
-    </AuthContext.Provider>
-  );
+  useEffect(() => {
+    const expire = () => {
+      logout();
+      setNotice("نشست شما پایان یافته است. لطفاً دوباره وارد شوید.");
+    };
+    window.addEventListener(sessionExpiredEvent, expire);
+    return () => window.removeEventListener(sessionExpiredEvent, expire);
+  }, [logout]);
+
+  useEffect(() => {
+    const token = localStorage.getItem("access_token");
+    if (!token) return;
+    const request = new AbortController();
+    const isCurrent = () => !request.signal.aborted && localStorage.getItem("access_token") === token;
+    apiRequest<User>("/auth/me", { signal: request.signal })
+      .then((account) => { if (isCurrent()) setUser(account); })
+      .catch((error: Error) => { if (isCurrent()) setRestoredError(error); })
+      .finally(() => { if (isCurrent()) setRestoring(false); });
+    return () => request.abort();
+  }, [attempt]);
+
+  function retry() {
+    setRestoredError(null);
+    setRestoring(true);
+    setAttempt((value) => value + 1);
+  }
+
+  async function login(username: string, password: string) {
+    const result = await write<TokenResponse>("/auth/login", "POST", { username, password });
+    localStorage.setItem("access_token", result.access_token);
+    localStorage.removeItem("auth_user");
+    setUser(result.user);
+    setNotice("");
+    return result.user;
+  }
+
+  function register(data: RegisterInput) {
+    return write<User>("/auth/register", "POST", data);
+  }
+
+  return <AuthContext.Provider value={{ user, restoring, restoredError, notice, retry, login, register, logout }}>{children}</AuthContext.Provider>;
 }
 
-export function useAuth(): AuthContextValue {
-  const ctx = useContext(AuthContext);
-  if (!ctx) {
-    throw new Error("useAuth must be used inside AuthProvider");
-  }
-  return ctx;
+export function useAuth() {
+  const state = useContext(AuthContext);
+  if (!state) throw new Error("AuthProvider is required");
+  return state;
 }

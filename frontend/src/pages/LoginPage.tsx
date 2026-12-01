@@ -1,173 +1,110 @@
 import { useState } from "react";
-import type { FormEvent } from "react";
-import { useNavigate } from "react-router-dom";
+import { ArrowRight, Eye, EyeOff, Heart, House, ShieldCheck, UserRound, UsersRound, HeartHandshake, LogOut } from "lucide-react";
+import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
-import { ApiError } from "../services/apiClient";
+import { ActionForm, Brand, Field, Modal, Screen, field } from "../components/ui";
+import { localPhone, roles } from "../utils/locale";
 import type { UserRole } from "../types/api";
 
-export function LoginPage() {
-  const { login, register } = useAuth();
+export function WelcomePage() {
+  const { user } = useAuth();
+  if (user) return <Navigate to={`/dashboard/${user.role}`} replace />;
+  return <main className="welcome auth-wrap">
+    <div className="welcome-art">
+      <div className="emblem" aria-hidden="true">
+        <div className="emblem-house"><House size={130} strokeWidth={1.3} /><Heart size={25} /><UsersRound size={55} strokeWidth={2} /></div>
+      </div>
+      <span className="welcome-brand"><Brand small />اکوسیستم هوشمند مراقبت از سالمندان</span>
+    </div>
+    <div className="welcome-body">
+      <h1>آرامش خیال برای خانواده،<br />هماهنگی دقیق در مراقبت خانگی</h1>
+      <p>برنامه‌ریزی وظایف روزانه، یافتن مراقب و پیگیری خدمات در یک فضای گرم و مطمئن.</p>
+      <div className="welcome-actions">
+        <Link className="btn primary" to="/login">ورود به حساب کاربری</Link>
+        <Link className="btn secondary" to="/register">ساخت حساب کاربری جدید</Link>
+      </div>
+    </div>
+  </main>;
+}
+
+export function CredentialsFields({ newAccount = false }: { newAccount?: boolean }) {
+  const [visible, setVisible] = useState(false);
+  return <>
+    <Field name="username" label="نام کاربری" dir="ltr" autoComplete="username" spellCheck={false} required
+      minLength={newAccount ? 3 : undefined} maxLength={64} pattern={newAccount ? "[A-Za-z0-9_.\\-]+" : undefined} />
+    <div className="password-field">
+      <Field name="password" label="رمز عبور" dir="ltr" type={visible ? "text" : "password"} required
+        minLength={newAccount ? 8 : undefined} maxLength={128} autoComplete={newAccount ? "new-password" : "current-password"} />
+      <button type="button" className="icon-btn password-toggle" aria-label={visible ? "پنهان کردن رمز عبور" : "نمایش رمز عبور"}
+        onClick={() => setVisible((previous) => !previous)}>{visible ? <EyeOff size={19} /> : <Eye size={19} />}</button>
+    </div>
+  </>;
+}
+
+const roleIcons = { family: HeartHandshake, caregiver: UserRound, center_manager: ShieldCheck };
+
+export function LoginPage({ registration = false }: { registration?: boolean }) {
+  const { user, notice, login, register } = useAuth();
   const navigate = useNavigate();
-
-  const [isRegister, setIsRegister] = useState(false);
-  const [username, setUsername] = useState("");
-  const [password, setPassword] = useState("");
-  const [fullName, setFullName] = useState("");
-  const [phone, setPhone] = useState("");
+  const { state } = useLocation();
   const [role, setRole] = useState<UserRole>("family");
-  const [error, setError] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
+  if (user) return <Navigate to={`/dashboard/${user.role}`} replace />;
 
-  const handleSubmit = async (e: FormEvent) => {
-    e.preventDefault();
-    setError(null);
-    setSubmitting(true);
-    try {
-      if (isRegister) {
-        await register({
-          username,
-          password,
-          role,
-          full_name: fullName,
-          phone: phone || undefined,
-        });
-      }
-      const loggedInUser = await login(username, password);
-      navigate(`/dashboard/${loggedInUser.role}`);
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : "خطا در ارتباط با سرور");
-    } finally {
-      setSubmitting(false);
+  async function submit(data: FormData) {
+    const username = field(data, "username");
+    const password = String(data.get("password") ?? "");
+    if (registration) {
+      const phone = localPhone(field(data, "phone"));
+      if (phone && !/^\+?[0-9]{8,15}$/.test(phone)) throw new Error("شماره تماس معتبر را وارد کنید.");
+      if (new TextEncoder().encode(password).length > 72) throw new Error("رمز عبور را کوتاه‌تر کنید.");
+      await register({ username, password, role, full_name: field(data, "full_name"), phone: phone || undefined });
+      navigate("/login", { replace: true, state: { created: true } });
+      return;
     }
-  };
+    const account = await login(username, password);
+    navigate(`/dashboard/${account.role}`, { replace: true });
+  }
+  return <main className="auth-wrap auth-page">
+    <header className="auth-top"><Link className="icon-btn auth-back" to="/" aria-label="بازگشت"><ArrowRight size={20} /></Link><h1>{registration ? "ایجاد حساب کاربری" : "ورود به سامانه"}</h1></header>
+    <section className="auth-panel">
+      {!registration && <div className="auth-heading"><Brand small /><div><h2>خوش برگشتید</h2><p>با نام کاربری و رمز عبور خود وارد شوید.</p></div></div>}
+      {!registration && state?.created && <p className="feedback success" role="status">حساب شما ساخته شد. با نام کاربری و رمز عبور وارد شوید.</p>}
+      {!registration && notice && <p className="feedback warning" role="status">{notice}</p>}
+      <ActionForm action={submit} submit={registration ? "ساخت حساب کاربری" : "ورود"}>
+        {registration && <fieldset className="roles"><legend>نوع حساب کاربری</legend><div>
+          {(Object.keys(roles) as UserRole[]).map((value) => {
+            const Icon = roleIcons[value];
+            return <label key={value}><input type="radio" name="role" value={value} checked={value === role} onChange={() => setRole(value)} />
+              <span><Icon size={21} />{roles[value]}</span></label>;
+          })}
+        </div></fieldset>}
+        <div className="panel auth-fields">{registration && <Field label="نام و نام خانوادگی" name="full_name" required minLength={2} maxLength={120} autoComplete="name" />}
+        {registration && <Field label="شماره تماس (اختیاری)" name="phone" type="tel" dir="ltr" maxLength={32} autoComplete="tel" />}
+        <CredentialsFields newAccount={registration} /></div>
+      </ActionForm>
+      <p className="auth-alternate">{registration ? "قبلاً ثبت‌نام کرده‌اید؟" : "حساب کاربری ندارید؟"}{" "}
+        <Link to={registration ? "/login" : "/register"}>{registration ? "ورود" : "ثبت‌نام"}</Link></p>
+    </section>
+  </main>;
+}
 
-  const inputStyle = {
-    width: "100%",
-    padding: "10px",
-    marginBottom: "12px",
-    fontSize: "15px",
-    boxSizing: "border-box" as const,
-  };
-
-  return (
-    <main
-      dir="rtl"
-      style={{
-        maxWidth: 440,
-        margin: "3rem auto",
-        padding: "24px",
-        border: "1px solid #d0d7de",
-        borderRadius: 10,
-        fontFamily: "Tahoma, sans-serif",
-        fontSize: "15px",
-      }}
-    >
-      <h2 style={{ marginTop: 0 }}>
-        {isRegister
-          ? "ثبت‌نام در اکوسیستم مراقبت خانگی"
-          : "ورود به سامانه مراقبت خانگی"}
-      </h2>
-
-      {error && (
-        <div
-          role="alert"
-          style={{
-            background: "#ffebe9",
-            color: "#b00020",
-            padding: "10px",
-            borderRadius: 6,
-            marginBottom: "12px",
-          }}
-        >
-          {error}
-        </div>
-      )}
-
-      <form onSubmit={handleSubmit}>
-        {isRegister && (
-          <>
-            <label htmlFor="fullName">نام و نام خانوادگی</label>
-            <input
-              id="fullName"
-              value={fullName}
-              onChange={(e) => setFullName(e.target.value)}
-              required
-              minLength={2}
-              style={inputStyle}
-            />
-
-            <label htmlFor="phone">شماره تماس (اختیاری)</label>
-            <input
-              id="phone"
-              value={phone}
-              onChange={(e) => setPhone(e.target.value)}
-              placeholder="09120000000"
-              style={inputStyle}
-            />
-
-            <label htmlFor="role">نقش کاربری</label>
-            <select
-              id="role"
-              value={role}
-              onChange={(e) => setRole(e.target.value as UserRole)}
-              style={inputStyle}
-            >
-              <option value="family">خانواده (Family)</option>
-              <option value="caregiver">مراقب (Caregiver)</option>
-              <option value="center_manager">مسئول مرکز (Center Manager)</option>
-            </select>
-          </>
-        )}
-
-        <label htmlFor="username">نام کاربری</label>
-        <input
-          id="username"
-          value={username}
-          onChange={(e) => setUsername(e.target.value)}
-          required
-          minLength={3}
-          style={inputStyle}
-        />
-
-        <label htmlFor="password">رمز عبور (حداقل ۸ کاراکتر)</label>
-        <input
-          id="password"
-          type="password"
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-          required
-          minLength={8}
-          style={inputStyle}
-        />
-
-        <button
-          type="submit"
-          disabled={submitting}
-          style={{
-            width: "100%",
-            padding: "12px",
-            fontSize: "15px",
-            cursor: "pointer",
-          }}
-        >
-          {submitting
-            ? "لطفاً صبر کنید..."
-            : isRegister
-              ? "ایجاد حساب و ورود"
-              : "ورود"}
-        </button>
-      </form>
-
-      <button
-        type="button"
-        onClick={() => {
-          setError(null);
-          setIsRegister(!isRegister);
-        }}
-        style={{ marginTop: 14, width: "100%", padding: "8px", cursor: "pointer" }}
-      >
-        {isRegister ? "حساب کاربری دارید؟ ورود" : "ثبت‌نام کاربر جدید"}
-      </button>
-    </main>
-  );
+export function AccountPage() {
+  const { user, logout } = useAuth();
+  const navigate = useNavigate();
+  const [confirm, setConfirm] = useState(false);
+  if (!user) return null;
+  return <Screen title="حساب من">
+    <section className="hero account-hero"><UserRound size={29} /><div><h2>{user.full_name}</h2><p>{roles[user.role]}</p></div></section>
+    <dl className="panel details">
+      <div><dt>نام کاربری</dt><dd><bdi>{user.username}</bdi></dd></div>
+      <div><dt>شماره تماس</dt><dd><bdi>{user.phone || "ثبت نشده"}</bdi></dd></div>
+    </dl>
+    <button className="btn danger" onClick={() => setConfirm(true)}><LogOut size={18} />خروج از حساب</button>
+    {confirm && <Modal title="خروج از حساب کاربری" close={() => setConfirm(false)} centered>
+      <p>از حساب خود خارج می‌شوید؟</p><div className="split">
+        <button className="btn danger" onClick={() => { logout(); navigate("/login", { replace: true }); }}>خروج</button>
+        <button className="btn secondary" onClick={() => setConfirm(false)}>ماندن در حساب</button>
+      </div>
+    </Modal>}
+  </Screen>;
 }
