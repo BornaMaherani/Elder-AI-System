@@ -1,174 +1,145 @@
-from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from unittest import TestCase
-from unittest.mock import patch
 
+import pytest
 from alembic import command
 from alembic.config import Config
+from fastapi.testclient import TestClient
 from sqlalchemy import inspect, select, text
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import sessionmaker
 
-from app.db.models import (
-    Base,
-    CareCenter,
-    Caregiver,
-    CareRecipient,
-    CareTask,
-    CenterManager,
-    Role,
-    ServiceRequest,
-    TaskStatusEvent,
-    User,
-)
-from app.db.session import build_engine
+from app.db import database
+from app.main import app
+from app.models.domain import Base, TaskStatus, TaskStatusEvent, UserRole
+from app.services import scheduler_service
 
 
-class DatabaseSchemaTest(TestCase):
-    @classmethod
-    def setUpClass(cls):
-        with NamedTemporaryFile(suffix=".db", delete=False) as handle:
-            path = Path(handle.name)
-        cls.addClassCleanup(path.unlink, missing_ok=True)
-        cls.url = f"sqlite:///{path.as_posix()}"
-        cls.config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
-        with patch.dict("os.environ", {"DATABASE_URL": cls.url}):
-            command.upgrade(cls.config, "head")
-        cls.engine = build_engine(cls.url)
-        cls.addClassCleanup(cls.engine.dispose)
+@pytest.fixture
+def binding(monkeypatch):
+    with NamedTemporaryFile(suffix=".db", delete=False) as handle:
+        path = Path(handle.name)
+    engine = database.build_engine(f"sqlite:///{path.as_posix()}")
+    sessions = sessionmaker(bind=engine, autoflush=False)
+    monkeypatch.setattr(database, "engine", engine)
+    monkeypatch.setattr(database, "SessionLocal", sessions)
+    monkeypatch.setattr(scheduler_service, "SessionLocal", sessions)
+    try:
+        yield engine, sessions
+    finally:
+        engine.dispose()
+        path.unlink(missing_ok=True)
 
-    def setUp(self):
-        self.connection = self.enterContext(self.engine.connect())
-        self.transaction = self.connection.begin()
-        self.addCleanup(self.transaction.rollback)
-        self.session = self.enterContext(Session(bind=self.connection))
-        family = self.user("family", "family")
-        other_family = self.user("other-family", "family")
-        caregiver_account = self.user("caregiver", "caregiver")
-        center = CareCenter(name="Example Center")
-        self.session.add(center)
-        self.session.flush()
-        self.center_id = center.id
-        self.family_id = family.id
-        self.other_family_id = other_family.id
 
-        self.caregiver = Caregiver(
-            user_id=caregiver_account.id, center_id=center.id,
-            full_name="Test Caregiver", approximate_area="Example District",
-        )
-        self.recipient = CareRecipient(owner_user_id=family.id, full_name="Test Recipient")
-        self.session.add_all([self.caregiver, self.recipient])
-        self.session.flush()
-        self.starts = datetime(2026, 12, 4, 9, tzinfo=UTC)
-        self.ends = self.starts + timedelta(hours=2)
+def register_and_login(client, username, role):
+    data = {"username": username, "password": "Synthetic123!"}
+    registration = client.post(
+        "/api/auth/register", json={**data, "role": role.value, "full_name": "Test User"},
+    )
+    assert registration.status_code == 201, registration.text
+    login = client.post("/api/auth/login", json=data)
+    assert login.status_code == 200, login.text
+    return registration.json()["id"], {"Authorization": f"Bearer {login.json()['access_token']}"}
 
-    def user(self, username, role_code):
-        user = self.user_fixture(username, role_code)
-        self.session.add(user)
-        return user
 
-    def assert_rejected(self, record):
-        with self.assertRaises(IntegrityError), self.session.begin_nested():
-            self.session.add(record)
-            self.session.flush()
+def test_existing_kan23_database_is_upgraded_in_place(binding):
+    engine, _ = binding
+    config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+    command.upgrade(config, "kan23_base")
+    with engine.begin() as conn:
+        conn.exec_driver_sql("DROP TABLE alembic_version")
+        conn.execute(text("""
+            INSERT INTO users (username, password_hash, role, full_name, failed_login_attempts, created_at)
+            VALUES ('family_legacy', 'fixture', 'FAMILY', 'Legacy Family', 0, '2026-12-01 09:00:00'),
+                   ('carer_legacy', 'fixture', 'CAREGIVER', 'Legacy Carer', 0, '2026-12-01 09:00:00')
+        """))
+        conn.execute(text("""
+            INSERT INTO care_recipients (family_user_id, full_name, age, emergency_contacts, created_at)
+            VALUES (1, 'Legacy Recipient', 80, '0000000000', '2026-12-01 09:00:00')
+        """))
+        conn.execute(text("""
+            INSERT INTO daily_tasks
+                (recipient_id, assigned_caregiver_id, title, task_type, due_time, priority, status,
+                 delay_alert_sent, last_updated_at, last_updated_by_id)
+            VALUES (1, 2, 'Walk', 'walk', '2026-12-02 09:00:00', 'NORMAL', 'COMPLETED', 0,
+                    '2026-12-02 10:00:00', 2)
+        """))
+    command.upgrade(config, "head")
+    command.upgrade(config, "head")
+    command.check(config)
+    assert set(inspect(engine).get_table_names()) - {"alembic_version"} == set(Base.metadata.tables)
+    with engine.connect() as conn:
+        assert conn.scalar(text("SELECT username FROM users WHERE id=1")) == "family_legacy"
+        assert conn.execute(text(
+            "SELECT status, changed_by_user_id FROM task_status_events"
+        )).one() == ("COMPLETED", 2)
 
-    def request(self, **overrides):
-        fields = {
-            "care_recipient_id": self.recipient.id,
-            "requester_user_id": self.family_id,
-            "caregiver_id": self.caregiver.id,
-            "need_description": "Synthetic care request",
-            "starts_at": self.starts,
-            "ends_at": self.ends,
-        }
-        return ServiceRequest(**(fields | overrides))
 
-    def test_tables_and_seed_roles_match_models(self):
-        tables = set(inspect(self.connection).get_table_names())
-        self.assertEqual(tables - {"alembic_version"}, set(Base.metadata.tables))
-        self.assertEqual(
-            set(self.session.scalars(select(Role.code))),
-            {"family", "caregiver", "center_manager"},
-        )
-        with patch.dict("os.environ", {"DATABASE_URL": self.url}):
-            command.check(self.config)
+def test_migrated_app_preserves_routes_and_enforces_calendar_constraints(binding):
+    engine, sessions = binding
+    with TestClient(app) as client:
+        assert client.get("/health").json() == {"status": "ok"}
+        assert client.get("/health/db").json() == {"status": "ok"}
+        _, family = register_and_login(client, "schedule_family", UserRole.FAMILY)
+        _, second_family = register_and_login(client, "another_family", UserRole.FAMILY)
+        caregiver_id, caregiver = register_and_login(client, "schedule_carer", UserRole.CAREGIVER)
+        _, manager = register_and_login(client, "schedule_manager", UserRole.CENTER_MANAGER)
+        response = client.post("/api/center/caregivers", headers=manager, json={
+            "user_id": caregiver_id, "skills": "Elder care", "experience_years": 2,
+            "approx_zone": "Example area", "available_slots": "Monday morning, Monday afternoon",
+        })
+        assert response.status_code == 201, response.text
+        response = client.post("/api/profiles", headers=family, json={
+            "full_name": "Test Recipient", "age": 78, "emergency_contacts": "0000000000",
+        })
+        assert response.status_code == 201, response.text
+        recipient = response.json()["id"]
+        assert client.get(f"/api/profiles/{recipient}", headers=second_family).status_code == 403
 
-    def test_role_and_owner_constraints(self):
-        self.assert_rejected(self.user_fixture("family", "family"))
-        self.assert_rejected(self.user_fixture("unknown", "unknown"))
-        self.assert_rejected(CenterManager(user_id=self.family_id, center_id=self.center_id))
-        self.assert_rejected(
-            CareRecipient(owner_user_id=self.caregiver.user_id, full_name="Invalid Owner")
-        )
-        self.assert_rejected(
-            Caregiver(
-                user_id=self.family_id, center_id=self.center_id,
-                full_name="Invalid Account", approximate_area="Example District",
-            )
-        )
-        self.assert_rejected(self.request(requester_user_id=self.other_family_id))
+        payload = {"recipient_id": recipient, "caregiver_user_id": caregiver_id}
 
-    @staticmethod
-    def user_fixture(username, role_code):
-        return User(
-            username=username, role_code=role_code,
-            password_hash="fixture-only", full_name="Test User",
-        )
+        def submit(label: str, **window):
+            res = client.post("/api/care-requests", headers=family, json={
+                **payload, "scheduled_slot": label, **window,
+            })
+            assert res.status_code == 201, res.text
+            assert res.json()["status"] == "Submitted"
+            return res.json()["id"]
 
-    def test_calendar_rejects_overlaps_and_allows_adjacent_slots(self):
-        booked = self.request()
-        competing = self.request()
-        self.session.add_all([booked, competing])
-        self.session.flush()
-        self.assertEqual(booked.status, "submitted")
-        booked.status = "confirmed"
-        self.session.flush()
+        first = submit("Morning visit", starts_at="2026-12-02T09:00:00+03:30",
+                       ends_at="2026-12-02T11:00:00+03:30")
+        conflict = submit("Another label", starts_at="2026-12-02T06:00:00Z",
+                          ends_at="2026-12-02T07:00:00Z")
+        adjacent = submit("Next visit", starts_at="2026-12-02T07:30:00Z",
+                          ends_at="2026-12-02T08:30:00Z")
+        legacy = submit("Monday afternoon")
+        same_legacy_slot = submit("Monday afternoon")
+        for request_id in (first, adjacent, legacy):
+            accepted = client.put(f"/api/care-requests/{request_id}/accept", headers=caregiver)
+            assert accepted.status_code == 200, accepted.text
+            assert accepted.json()["status"] == "Confirmed"
+        for request_id in (conflict, same_legacy_slot):
+            assert client.put(
+                f"/api/care-requests/{request_id}/accept", headers=caregiver,
+            ).status_code == 409
 
-        self.assert_rejected(self.request(status="confirmed"))
-        with self.assertRaises(IntegrityError), self.session.begin_nested():
-            competing.status = "confirmed"
-            self.session.flush()
-        self.assert_rejected(self.request(ends_at=self.starts))
-
-        next_slot = self.request(
-            status="confirmed", starts_at=self.ends, ends_at=self.ends + timedelta(hours=1),
-        )
-        self.session.add(next_slot)
-        self.session.flush()
-        booked.status = "cancelled"
-        self.session.flush()
-        competing.status = "confirmed"
-        self.session.flush()
-
-    def test_task_status_uses_ordered_history_and_tracks_actor(self):
-        task = CareTask(
-            care_recipient_id=self.recipient.id, responsible_user_id=self.family_id,
-            created_by_user_id=self.family_id, title="Walk", kind="walk",
-            scheduled_at=self.starts.astimezone(timezone(timedelta(hours=3, minutes=30))),
-        )
-        self.session.add(task)
-        self.session.flush()
-        self.session.refresh(task)
-        self.assertEqual(task.scheduled_at.tzinfo, UTC)
-        self.assertEqual(task.scheduled_at, self.starts)
-        query = text(
-            "SELECT status, changed_by_user_id FROM care_task_current_status "
-            "WHERE task_id = :task_id"
-        )
-        params = {"task_id": task.id}
-        self.assertEqual(self.session.execute(query, params).one(), ("pending", None))
-        self.assert_rejected(TaskStatusEvent(task_id=task.id, status="completed"))
-        self.session.add(
-            TaskStatusEvent(task_id=task.id, status="needs_follow_up", source="system",
-                            changed_at=self.ends)
-        )
-        self.session.flush()
-        self.session.add(
-            TaskStatusEvent(task_id=task.id, status="completed",
-                            changed_by_user_id=self.family_id, changed_at=self.ends)
-        )
-        self.session.flush()
-        self.assertEqual(
-            self.session.execute(query, params).one(), ("completed", self.family_id)
-        )
+        response = client.post("/api/tasks", headers=family, json={
+            "recipient_id": recipient, "assigned_caregiver_id": caregiver_id,
+            "title": "Walk", "task_type": "walk", "due_time": "2026-12-02T09:00:00Z",
+        })
+        assert response.status_code == 201, response.text
+        task_id = response.json()["id"]
+        done = client.patch(f"/api/tasks/{task_id}/status", headers=caregiver, json={
+            "status": "Completed",
+        })
+        assert done.status_code == 200, done.text
+        with sessions() as db:
+            event = db.scalar(select(TaskStatusEvent))
+            assert event.status == TaskStatus.COMPLETED
+            assert event.changed_by_user_id == caregiver_id
+            assert event.changed_at.tzinfo is not None
+        with pytest.raises(IntegrityError, match="Service request family does not own"):
+            with engine.begin() as conn:
+                conn.execute(text(
+                    "UPDATE service_requests SET family_user_id=:id WHERE id=:request"
+                ), {"id": caregiver_id, "request": first})

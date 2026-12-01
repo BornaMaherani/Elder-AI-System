@@ -1,24 +1,25 @@
 from alembic import context
 
-from app.db.models import Base
-from app.db.session import build_engine, database_url
+from app.core.config import settings
+from app.db.database import Base, engine
+from app.models import domain  # Register the application's models on Base.metadata.
 
 
 if context.is_offline_mode():
-    url = database_url()
-    context.configure(url=url, target_metadata=Base.metadata, literal_binds=True)
+    context.configure(
+        url=settings.DATABASE_URL,
+        target_metadata=Base.metadata,
+        literal_binds=True,
+    )
     with context.begin_transaction():
         context.run_migrations()
 else:
-    engine = build_engine(database_url())
-    try:
-        with engine.connect() as connection:
-            context.configure(
-                connection=connection,
-                target_metadata=Base.metadata,
-                transactional_ddl=True,
-            )
-            with context.begin_transaction():
-                context.run_migrations()
-    finally:
-        engine.dispose()
+    with engine.begin() as connection:
+        if connection.dialect.name == "sqlite":
+            # The sqlite3 driver's legacy transaction mode skips BEGIN for DDL.
+            connection.exec_driver_sql("BEGIN IMMEDIATE")
+        elif connection.dialect.name == "postgresql":
+            connection.exec_driver_sql("SELECT pg_advisory_xact_lock(251465151)")
+        context.configure(connection=connection, target_metadata=Base.metadata)
+        with context.begin_transaction():
+            context.run_migrations()

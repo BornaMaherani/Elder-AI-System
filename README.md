@@ -31,7 +31,7 @@ Advanced AI features, automated alerts and advanced reporting are planned for la
 
 ## Development status
 
-The FastAPI database foundation is available. The phase 2 application workflows are under development.
+The layered KAN-23 application and its database migrations share the same SQLAlchemy models.
 
 Use synthetic test data only. Do not commit passwords, API keys or real care recipients' personal information.
 
@@ -47,8 +47,8 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m uvicorn app.main:app
 ```
 
-Open `http://127.0.0.1:8000/health/db` to verify the API can query the migrated database and read the initial roles. By default SQLite stores data in `backend/elder_ai.db`. To use an existing PostgreSQL database, set the `DATABASE_URL` environment variable to a PostgreSQL connection URL before running the migration and starting the API. Application sessions and migrations use the same setting.
+Open `http://127.0.0.1:8000/health/db` to verify the API can query the migrated database. By default SQLite keeps the KAN-23 path `backend/homecare.db`. To use PostgreSQL, set `DATABASE_URL` to a PostgreSQL connection URL before running the migration and starting the API. Application sessions and migrations use the same configuration. FastAPI also runs pending migrations on startup.
 
-See the [ERD and design constraints](docs/architecture/erd.md) and [initial Alembic migration](backend/migrations/versions/0001_create_initial_home_care_schema.py). The migration creates the tables and indexes, seeds the three roles, and installs the calendar overlap guard and task status view. Use migrations for schema changes.
+See the [ERD and design constraints](docs/architecture/erd.md) and the [Alembic migrations](backend/migrations/versions). The baseline supports a new database or an existing database created by the original KAN-23 application. The next revision adds task status history and booking constraints while preserving existing KAN-23 data. If an existing database contains duplicate active bookings for a caregiver and slot, reconcile them before applying the unique index. A database made with revision `0001` from the standalone database branch has a separate schema and requires a separate data import.
 
-Run the schema tests from `backend` with `.\.venv\Scripts\python.exe -m unittest discover -s tests -v`. The tests use temporary SQLite databases.
+Run the backend tests from `backend` with `.\.venv\Scripts\python.exe -m pytest -q tests`. The tests use temporary SQLite databases.
