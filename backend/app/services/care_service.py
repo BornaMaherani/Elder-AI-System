@@ -3,6 +3,7 @@ from typing import Any, Dict
 from fastapi import HTTPException, status
 
 from app.models.domain import (
+    CareContact,
     CaregiverProfile,
     CareRecipient,
     DailyReport,
@@ -12,15 +13,24 @@ from app.models.domain import (
     ServiceRequestStatus,
     TaskStatus,
     User,
+    UserRole,
 )
 from app.repositories.care_repo import BookingConflict, CareRepository
 from app.schemas.care import (
+    CareContactCreate,
+    CareContactUpdate,
     CaregiverProfileUpsert,
     CareRecipientCreate,
+    CareRecipientUpdate,
     DailyReportCreate,
     DailyTaskCreate,
+    DailyTaskReport,
+    DailyTaskResponse,
+    DailyTaskUpdate,
+    DailyTaskWriteResponse,
     ReviewCreate,
     ServiceRequestCreate,
+    TaskSchedulingWarning,
 )
 from app.services.adapters.ai_adapter import AIAdapter, MedicalSafetyViolation
 from app.services.adapters.notification_adapter import NotificationAdapter
@@ -40,13 +50,79 @@ class CareCoordinationService:
     def create_care_recipient(self, family_user: User, data: CareRecipientCreate) -> CareRecipient:
         recipient = CareRecipient(
             family_user_id=family_user.id,
-            full_name=data.full_name,
-            age=data.age,
-            care_needs=data.care_needs,
-            daily_routine=data.daily_routine,
-            emergency_contacts=data.emergency_contacts,
+            **data.model_dump(exclude={"contacts", "emergency_contacts"}),
         )
-        return self.care_repo.create_recipient(recipient)
+        recipient.contacts = [CareContact(**contact.model_dump()) for contact in data.contact_entries()]
+        return self._save_contacts(recipient, data.emergency_contacts)
+
+    def list_care_recipients(self, family_user: User) -> list[CareRecipient]:
+        return self.care_repo.list_recipients_for_family(family_user.id)
+
+    def update_care_recipient(
+        self, family_user: User, recipient_id: int, data: CareRecipientUpdate,
+    ) -> CareRecipient:
+        recipient = self._lock_owned_contacts(family_user, recipient_id)
+        if data.model_fields_set & {"contacts", "emergency_contacts"}:
+            recipient.contacts = [
+                CareContact(**contact.model_dump()) for contact in data.contact_entries()
+            ]
+        if not recipient.contacts:
+            raise HTTPException(422, "حداقل یک شماره تماس معتبر فرد مسئول لازم است.")
+        values = data.model_dump(exclude_unset=True, exclude={"contacts", "emergency_contacts"})
+        for field, value in values.items():
+            setattr(recipient, field, value)
+        if data.model_fields_set & {"contacts", "emergency_contacts"}:
+            return self._save_contacts(recipient, data.emergency_contacts)
+        return self.care_repo.save_recipient(recipient)
+
+    def list_contacts(self, family_user: User, recipient_id: int) -> list[CareContact]:
+        return self.get_recipient_for_family(family_user, recipient_id).contacts
+
+    def add_contact(
+        self, family_user: User, recipient_id: int, data: CareContactCreate,
+    ) -> CareContact:
+        recipient = self._lock_owned_contacts(family_user, recipient_id)
+        contact = CareContact(**data.model_dump())
+        recipient.contacts.append(contact)
+        self._save_contacts(recipient)
+        return contact
+
+    def update_contact(
+        self, family_user: User, recipient_id: int, contact_id: int, data: CareContactUpdate,
+    ) -> CareContact:
+        recipient = self._lock_owned_contacts(family_user, recipient_id)
+        contact = self._find_contact(recipient, contact_id)
+        for field, value in data.model_dump(exclude_unset=True).items():
+            setattr(contact, field, value)
+        self._save_contacts(recipient)
+        return contact
+
+    def remove_contact(self, family_user: User, recipient_id: int, contact_id: int) -> None:
+        recipient = self._lock_owned_contacts(family_user, recipient_id)
+        contact = self._find_contact(recipient, contact_id)
+        if len(recipient.contacts) == 1:
+            raise HTTPException(409, "حذف آخرین شماره تماس معتبر مجاز نیست.")
+        recipient.contacts.remove(contact)
+        self._save_contacts(recipient)
+
+    def _lock_owned_contacts(self, family_user: User, recipient_id: int) -> CareRecipient:
+        recipient = self.get_recipient_for_family(family_user, recipient_id)
+        self.care_repo.lock_recipient_contacts(recipient)
+        return recipient
+
+    @staticmethod
+    def _find_contact(recipient: CareRecipient, contact_id: int) -> CareContact:
+        contact = next((contact for contact in recipient.contacts if contact.id == contact_id), None)
+        if contact is None:
+            raise HTTPException(404, "مخاطب یافت نشد.")
+        return contact
+
+    def _save_contacts(self, recipient: CareRecipient, legacy_text: str | None = None) -> CareRecipient:
+        recipient.emergency_contacts = legacy_text or ", ".join(
+            f"{contact.full_name}: {contact.phone}" if contact.full_name else contact.phone
+            for contact in recipient.contacts
+        )
+        return self.care_repo.save_recipient(recipient)
 
     def get_recipient_for_family(self, family_user: User, recipient_id: int) -> CareRecipient:
         recipient = self.care_repo.get_recipient(recipient_id)
@@ -57,6 +133,16 @@ class CareCoordinationService:
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="شما مجوز دسترسی به پرونده این سالمند را ندارید.",
             )
+        return recipient
+
+    def get_recipient_for_caregiver(self, actor: User, recipient_id: int) -> CareRecipient:
+        recipient = self.care_repo.get_recipient(recipient_id)
+        if recipient is None:
+            raise HTTPException(404, "پرونده سالمند یافت نشد.")
+        if actor.role != UserRole.CAREGIVER or not self.care_repo.has_caregiver_assignment(
+            recipient.id, actor.id,
+        ):
+            raise HTTPException(403, "این پرونده به شما تخصیص نیافته است.")
         return recipient
 
     def match_caregivers(self, family_user: User, recipient_id: int, natural_need: str) -> Dict[str, Any]:
@@ -141,37 +227,126 @@ class CareCoordinationService:
                 detail="این بازه زمانی در برنامه کاری مراقب قبلاً رزرو شده است (BR-09).",
             ) from exc
 
-    def create_task(self, actor: User, data: DailyTaskCreate) -> DailyTask:
-        if actor.role.value == "family":
-            self.get_recipient_for_family(actor, data.recipient_id)
-        elif actor.role.value == "caregiver" and data.task_type != "medication":
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="مراقب صرفاً مجاز به ثبت یادآوری دارو است (BR-03).",
+    def create_task(self, actor: User, data: DailyTaskCreate) -> DailyTaskWriteResponse:
+        if actor.role == UserRole.FAMILY:
+            recipient = self.get_recipient_for_family(actor, data.recipient_id)
+        else:
+            if data.task_type != "medication" or data.assigned_caregiver_id != actor.id:
+                raise HTTPException(403, "مراقب فقط می‌تواند یادآوری داروی تخصیص‌یافته به خودش را ثبت کند.")
+            recipient = self.get_recipient_for_caregiver(actor, data.recipient_id)
+        self._validate_task_assignee(recipient, data.assigned_caregiver_id)
+        values = data.model_dump()
+        values["medication_name"] = self._medication_name(data.task_type, data.medication_name, data.title)
+        task = self.care_repo.create_task(DailyTask(**values, status=TaskStatus.PENDING))
+        return self._task_write_response(task)
+
+    def get_task(self, actor: User, task_id: int, *, for_update: bool = False) -> DailyTask:
+        task = self.care_repo.get_task(task_id, for_update=for_update)
+        if task is None:
+            raise HTTPException(404, "وظیفه یافت نشد.")
+        if actor.role == UserRole.FAMILY:
+            self.get_recipient_for_family(actor, task.recipient_id)
+        elif (
+            actor.role != UserRole.CAREGIVER or actor.id != task.assigned_caregiver_id
+            or not self.care_repo.has_caregiver_assignment(
+                task.recipient_id, actor.id, include_completed=True,
             )
-        task = DailyTask(
-            recipient_id=data.recipient_id,
-            assigned_caregiver_id=data.assigned_caregiver_id,
-            title=data.title,
-            task_type=data.task_type,
-            due_time=data.due_time,
-            priority=data.priority,
+        ):
+            raise HTTPException(403, "به این وظیفه دسترسی ندارید.")
+        return task
+
+    def update_task(
+        self, actor: User, task_id: int, data: DailyTaskUpdate,
+    ) -> DailyTaskWriteResponse:
+        task = self.get_task(actor, task_id, for_update=True)
+        values = data.model_dump(exclude_unset=True)
+        task_type = values.get("task_type", task.task_type)
+        if actor.role == UserRole.CAREGIVER:
+            if task.task_type != "medication" or task_type != "medication":
+                raise HTTPException(403, "مراقب فقط مجاز به ویرایش یادآوری دارو است.")
+            if values.get("assigned_caregiver_id", actor.id) != actor.id:
+                raise HTTPException(403, "تغییر فرد مسئول در اختیار خانواده است.")
+            self.get_recipient_for_caregiver(actor, task.recipient_id)
+        if "assigned_caregiver_id" in values:
+            self._validate_task_assignee(task.recipient, values["assigned_caregiver_id"])
+        medication = values.get("medication_name", task.medication_name)
+        if task_type != "medication" and "medication_name" not in values:
+            medication = None
+        values["medication_name"] = self._medication_name(
+            task_type, medication, values.get("title", task.title),
         )
-        return self.care_repo.create_task(task)
+        for field, value in values.items():
+            setattr(task, field, value)
+        return self._task_write_response(self.care_repo.save_task(task))
+
+    def _validate_task_assignee(self, recipient: CareRecipient, user_id: int) -> None:
+        user = self.care_repo.get_responsible_user(user_id)
+        if user is None:
+            raise HTTPException(404, "فرد مسئول یافت نشد.")
+        if user.role == UserRole.FAMILY and user.id == recipient.family_user_id:
+            return
+        if user.role == UserRole.CAREGIVER and self.care_repo.has_caregiver_assignment(recipient.id, user.id):
+            return
+        raise HTTPException(403, "فرد مسئول به این پرونده تخصیص نیافته است.")
+
+    @staticmethod
+    def _medication_name(task_type: str, medication_name: str | None, title: str) -> str | None:
+        if task_type == "medication":
+            # Existing clients used the task title for the name of the recorded medication.
+            return medication_name or title
+        if medication_name is not None:
+            raise HTTPException(422, "نام دارو فقط برای یادآوری دارو قابل ثبت است.")
+        return None
+
+    def _task_write_response(self, task: DailyTask) -> DailyTaskWriteResponse:
+        result = DailyTaskWriteResponse.model_validate(task)
+        if self.care_repo.has_task_time_conflict(task):
+            result.scheduling_warning = TaskSchedulingWarning()
+        return result
+
+    def list_recipient_tasks(self, actor: User, recipient_id: int, **filters) -> list[DailyTask]:
+        responsible_id = None
+        if actor.role == UserRole.FAMILY:
+            self.get_recipient_for_family(actor, recipient_id)
+        else:
+            self.get_recipient_for_caregiver(actor, recipient_id)
+            responsible_id = actor.id
+        return self.care_repo.list_tasks(
+            recipient_id=recipient_id, responsible_id=responsible_id, **filters,
+        )
+
+    def list_assigned_tasks(self, actor: User, **filters) -> list[DailyTask]:
+        if actor.role == UserRole.FAMILY:
+            return self.care_repo.list_tasks(
+                responsible_id=actor.id, family_owner_id=actor.id, **filters,
+            )
+        return self.care_repo.list_tasks(
+            responsible_id=actor.id, caregiver_id=actor.id, **filters,
+        )
+
+    def get_task_report(self, actor: User, recipient_id: int, **filters) -> DailyTaskReport:
+        tasks = self.list_recipient_tasks(actor, recipient_id, **filters)
+        counts = dict.fromkeys(TaskStatus, 0)
+        for task in tasks:
+            counts[task.status] += 1
+        return DailyTaskReport(
+            total=len(tasks),
+            completed=counts[TaskStatus.COMPLETED],
+            not_completed=counts[TaskStatus.PENDING] + counts[TaskStatus.MISSED],
+            pending=counts[TaskStatus.PENDING],
+            missed=counts[TaskStatus.MISSED],
+            needs_follow_up=counts[TaskStatus.NEEDS_FOLLOW_UP],
+            items=[DailyTaskResponse.model_validate(task) for task in tasks],
+        )
 
     def update_task_status(self, actor: User, task_id: int, new_status: TaskStatus) -> DailyTask:
-        task = self.care_repo.get_task(task_id)
-        if not task:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="وظیفه یافت نشد.")
-        recipient = self.care_repo.get_recipient(task.recipient_id)
-        is_assigned_cg = actor.id == task.assigned_caregiver_id
-        is_owner_family = recipient is not None and actor.id == recipient.family_user_id
-        if not (is_assigned_cg or is_owner_family):
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="مجوز تغییر وضعیت وظیفه ندارید (BR-05).")
-
+        task = self.get_task(actor, task_id, for_update=True)
+        now = datetime.now(timezone.utc)
+        if now < task.due_time:
+            raise HTTPException(409, "وضعیت اجرا از زمان مقرر وظیفه قابل ثبت است.")
         task.status = new_status
         task.last_updated_by_id = actor.id
-        task.last_updated_at = datetime.now(timezone.utc)
+        task.last_updated_at = now
         return self.care_repo.save_task(task)
 
     def submit_daily_report(self, caregiver_user: User, data: DailyReportCreate) -> DailyReport:

@@ -1,7 +1,7 @@
 import enum
 from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, Column, DateTime, Enum, ForeignKey, Index, Integer, String, Text, text
+from sqlalchemy import Boolean, CheckConstraint, Column, DateTime, Enum, ForeignKey, Index, Integer, String, Text, text
 from sqlalchemy.orm import relationship
 
 from app.db.database import Base, UtcDateTime
@@ -72,12 +72,33 @@ class CareRecipient(Base):
     age = Column(Integer, nullable=False)
     care_needs = Column(Text, nullable=True)
     daily_routine = Column(Text, nullable=True)
+    required_activities = Column(Text, nullable=True)
     emergency_contacts = Column(Text, nullable=False)
     created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
 
     family_user = relationship("User", back_populates="care_recipients")
     tasks = relationship("DailyTask", back_populates="recipient")
     reports = relationship("DailyReport", back_populates="recipient")
+    contacts = relationship(
+        "CareContact", order_by="CareContact.id", cascade="all, delete-orphan"
+    )
+
+
+class CareContact(Base):
+    __tablename__ = "care_contacts"
+    __table_args__ = (
+        CheckConstraint("length(phone) BETWEEN 8 AND 16", name="ck_care_contacts_phone_length"),
+        CheckConstraint(
+            "contact_type IN ('responsible', 'emergency')", name="ck_care_contacts_type"
+        ),
+    )
+
+    id = Column(Integer, primary_key=True)
+    recipient_id = Column(Integer, ForeignKey("care_recipients.id"), nullable=False, index=True)
+    full_name = Column(String(120), nullable=True)
+    phone = Column(String(16), nullable=False)
+    relationship_to_recipient = Column(String(80), nullable=True)
+    contact_type = Column(String(12), nullable=False)
 
 
 class CaregiverProfile(Base):
@@ -123,19 +144,25 @@ Index(
 
 class DailyTask(Base):
     __tablename__ = "daily_tasks"
+    __table_args__ = (
+        Index("ix_daily_tasks_recipient_due", "recipient_id", "due_time", "id"),
+        Index("ix_daily_tasks_responsible_due", "assigned_caregiver_id", "due_time", "id"),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
     recipient_id = Column(Integer, ForeignKey("care_recipients.id"), nullable=False)
     assigned_caregiver_id = Column(Integer, ForeignKey("users.id"), nullable=False)
     title = Column(String(160), nullable=False)
     task_type = Column(String(50), nullable=False)
-    due_time = Column(DateTime(timezone=True), nullable=False)
+    due_time = Column(UtcDateTime(), nullable=False)
+    medication_name = Column(String(160), nullable=True)
+    instructions = Column(Text, nullable=True)
     priority = Column(Enum(TaskPriority), default=TaskPriority.NORMAL, nullable=False)
     status = Column(Enum(TaskStatus), default=TaskStatus.PENDING, nullable=False)
     delay_alert_sent = Column(Boolean, default=False, nullable=False)
 
     last_updated_by_id = Column(Integer, ForeignKey("users.id"), nullable=True)
-    last_updated_at = Column(DateTime(timezone=True), nullable=True)
+    last_updated_at = Column(UtcDateTime(), nullable=True)
 
     recipient = relationship("CareRecipient", back_populates="tasks")
 
