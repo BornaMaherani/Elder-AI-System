@@ -31,6 +31,24 @@ Advanced AI features, automated alerts and advanced reporting are planned for la
 
 ## Development status
 
-Phase 2 planning and repository setup are underway. The technology stack and setup/run instructions will be added after the team agrees on the architecture and initializes the application.
+The FastAPI database foundation is available. The phase 2 application workflows are under development.
 
 Use synthetic test data only. Do not commit passwords, API keys or real care recipients' personal information.
+
+## Database setup
+
+The Python backend requires Python 3.11 or later. Run the following from the repository root in PowerShell.
+
+```powershell
+cd backend
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m alembic upgrade head
+.\.venv\Scripts\python.exe -m uvicorn app.main:app
+```
+
+Open `http://127.0.0.1:8000/health/db` to verify the API can query the migrated database and read the initial roles. By default SQLite stores data in `backend/elder_ai.db`. To use an existing PostgreSQL database, set the `DATABASE_URL` environment variable to a PostgreSQL connection URL before running the migration and starting the API. Application sessions and migrations use the same setting.
+
+See the [ERD and design constraints](docs/architecture/erd.md) and [initial Alembic migration](backend/migrations/versions/0001_create_initial_home_care_schema.py). The migration creates the tables and indexes, seeds the three roles, and installs the calendar overlap guard and task status view. Use migrations for schema changes.
+
+Run the schema tests from `backend` with `.\.venv\Scripts\python.exe -m unittest discover -s tests -v`. The tests use temporary SQLite databases.
