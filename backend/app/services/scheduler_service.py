@@ -17,6 +17,8 @@ def check_overdue_critical_tasks() -> int:
         for task in overdue_tasks:
             task.status = TaskStatus.NEEDS_FOLLOW_UP
             task.delay_alert_sent = True
+            task.last_updated_by_id = None
+            task.last_updated_at = datetime.now(timezone.utc)
             repo.save_task(task)
             notif_singleton.send_alert(
                 f"recipient:{task.recipient_id}:responsible",

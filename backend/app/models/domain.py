@@ -1,10 +1,10 @@
 import enum
 from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, Column, DateTime, Enum, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, Column, DateTime, Enum, ForeignKey, Index, Integer, String, Text, text
 from sqlalchemy.orm import relationship
 
-from app.db.database import Base
+from app.db.database import Base, UtcDateTime
 
 
 def utcnow() -> datetime:
@@ -23,6 +23,13 @@ class ServiceRequestStatus(str, enum.Enum):
     IN_PROGRESS = "In Progress"
     COMPLETED = "Completed"
     CANCELLED = "Cancelled"
+
+
+BOOKING_STATUSES = (
+    ServiceRequestStatus.CONFIRMED,
+    ServiceRequestStatus.IN_PROGRESS,
+    ServiceRequestStatus.COMPLETED,
+)
 
 
 class TaskPriority(str, enum.Enum):
@@ -57,6 +64,7 @@ class User(Base):
 
 class CareRecipient(Base):
     __tablename__ = "care_recipients"
+    __table_args__ = (Index("uq_care_recipient_owner", "id", "family_user_id", unique=True),)
 
     id = Column(Integer, primary_key=True, index=True)
     family_user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
@@ -94,10 +102,23 @@ class ServiceRequest(Base):
     family_user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
     caregiver_user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
     scheduled_slot = Column(String(100), nullable=False)
+    starts_at = Column(UtcDateTime(), nullable=True)
+    ends_at = Column(UtcDateTime(), nullable=True)
     notes = Column(Text, nullable=True)
     status = Column(Enum(ServiceRequestStatus), default=ServiceRequestStatus.SUBMITTED, nullable=False)
     created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+
+_booked_statuses = text("status IN ('CONFIRMED', 'IN_PROGRESS', 'COMPLETED')")
+Index(
+    "uq_service_requests_booked_slot",
+    ServiceRequest.caregiver_user_id,
+    ServiceRequest.scheduled_slot,
+    unique=True,
+    sqlite_where=_booked_statuses,
+    postgresql_where=_booked_statuses,
+)
 
 
 class DailyTask(Base):
@@ -117,6 +138,22 @@ class DailyTask(Base):
     last_updated_at = Column(DateTime(timezone=True), nullable=True)
 
     recipient = relationship("CareRecipient", back_populates="tasks")
+
+
+class TaskStatusEvent(Base):
+    __tablename__ = "task_status_events"
+    __table_args__ = (
+        Index("ix_task_status_events_task_time", "task_id", "changed_at", "id"),
+    )
+
+    id = Column(Integer, primary_key=True)
+    task_id = Column(Integer, ForeignKey("daily_tasks.id"), nullable=False)
+    status = Column(
+        Enum(TaskStatus, native_enum=False, create_constraint=True, name="ck_task_event_status"),
+        nullable=False,
+    )
+    changed_by_user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    changed_at = Column(UtcDateTime(), nullable=False)
 
 
 class DailyReport(Base):

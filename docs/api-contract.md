@@ -23,3 +23,5 @@
 | `POST` | `/api/reviews` | `family` (owner) | Submit 1–5 rating & comment after `Completed` status (`BR-12`) |
 | `POST` | `/api/center/caregivers` | `center_manager` | Register/update caregiver skills, approx zone & slots (`DR-03`) |
 | `GET` | `/api/center/analytics-report` | `center_manager` | View KPI counts, avg satisfaction & AI review summary |
+
+`POST /api/care-requests` accepts optional `starts_at` and `ends_at` as a pair of ISO 8601 datetimes with offsets. `scheduled_slot` remains the required display label. Requests that only provide the label are still accepted. Accepting a request with an already booked label or an overlapping timed window returns `409`.

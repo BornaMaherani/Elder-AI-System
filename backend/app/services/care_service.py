@@ -13,7 +13,7 @@ from app.models.domain import (
     TaskStatus,
     User,
 )
-from app.repositories.care_repo import CareRepository
+from app.repositories.care_repo import BookingConflict, CareRepository
 from app.schemas.care import (
     CaregiverProfileUpsert,
     CareRecipientCreate,
@@ -83,7 +83,9 @@ class CareCoordinationService:
         cg_profile = self.care_repo.get_caregiver_profile_by_user(data.caregiver_user_id)
         if not cg_profile:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="مراقب انتخاب‌شده یافت نشد.")
-        if data.scheduled_slot in (cg_profile.booked_slots or ""):
+        if self.care_repo.is_slot_booked(
+            data.caregiver_user_id, data.scheduled_slot, data.starts_at, data.ends_at,
+        ):
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="این بازه زمانی در برنامه کاری مراقب قبلاً رزرو شده است (BR-09).",
@@ -93,6 +95,8 @@ class CareCoordinationService:
             family_user_id=family_user.id,
             caregiver_user_id=data.caregiver_user_id,
             scheduled_slot=data.scheduled_slot,
+            starts_at=data.starts_at,
+            ends_at=data.ends_at,
             notes=data.notes,
             status=ServiceRequestStatus.SUBMITTED,
         )
@@ -113,15 +117,7 @@ class CareCoordinationService:
         if req.status != ServiceRequestStatus.SUBMITTED:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="وضعیت درخواست قابل تأیید نیست.")
 
-        cg_profile = self.care_repo.get_caregiver_profile_by_user(caregiver_user.id)
-        if cg_profile:
-            existing = [s for s in cg_profile.booked_slots.split(",") if s]
-            existing.append(req.scheduled_slot)
-            cg_profile.booked_slots = ",".join(existing)
-            self.care_repo.upsert_caregiver_profile(cg_profile)
-
-        req.status = ServiceRequestStatus.CONFIRMED
-        return self.care_repo.save_service_request(req)
+        return self._save_service_status(req, ServiceRequestStatus.CONFIRMED)
 
     def update_service_status(
         self, caregiver_user: User, request_id: int, new_status: ServiceRequestStatus
@@ -131,8 +127,19 @@ class CareCoordinationService:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="درخواست یافت نشد.")
         if req.caregiver_user_id != caregiver_user.id:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="عدم مجوز تغییر وضعیت درخواست.")
+        return self._save_service_status(req, new_status)
+
+    def _save_service_status(
+        self, req: ServiceRequest, new_status: ServiceRequestStatus,
+    ) -> ServiceRequest:
         req.status = new_status
-        return self.care_repo.save_service_request(req)
+        try:
+            return self.care_repo.save_service_request(req)
+        except BookingConflict as exc:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="این بازه زمانی در برنامه کاری مراقب قبلاً رزرو شده است (BR-09).",
+            ) from exc
 
     def create_task(self, actor: User, data: DailyTaskCreate) -> DailyTask:
         if actor.role.value == "family":

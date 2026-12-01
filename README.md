@@ -31,6 +31,24 @@ Advanced AI features, automated alerts and advanced reporting are planned for la
 
 ## Development status
 
-Phase 2 planning and repository setup are underway. The technology stack and setup/run instructions will be added after the team agrees on the architecture and initializes the application.
+The layered KAN-23 application and its database migrations share the same SQLAlchemy models.
 
 Use synthetic test data only. Do not commit passwords, API keys or real care recipients' personal information.
+
+## Database setup
+
+The Python backend requires Python 3.11 or later. Run the following from the repository root in PowerShell.
+
+```powershell
+cd backend
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m alembic upgrade head
+.\.venv\Scripts\python.exe -m uvicorn app.main:app
+```
+
+Open `http://127.0.0.1:8000/health/db` to verify the API can query the migrated database. By default SQLite keeps the KAN-23 path `backend/homecare.db`. To use PostgreSQL, set `DATABASE_URL` to a PostgreSQL connection URL before running the migration and starting the API. Application sessions and migrations use the same configuration. FastAPI also runs pending migrations on startup.
+
+See the [ERD and design constraints](docs/architecture/erd.md) and the [Alembic migrations](backend/migrations/versions). The baseline supports a new database or an existing database created by the original KAN-23 application. The next revision adds task status history and booking constraints while preserving existing KAN-23 data. If an existing database contains duplicate active bookings for a caregiver and slot, reconcile them before applying the unique index. A database made with revision `0001` from the standalone database branch has a separate schema and requires a separate data import.
+
+Run the backend tests from `backend` with `.\.venv\Scripts\python.exe -m pytest -q tests`. The tests use temporary SQLite databases.

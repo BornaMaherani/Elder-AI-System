@@ -1,9 +1,11 @@
 from datetime import datetime
 from typing import List, Optional
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.models.domain import (
+    BOOKING_STATUSES,
     CaregiverProfile,
     CareRecipient,
     DailyReport,
@@ -13,6 +15,10 @@ from app.models.domain import (
     TaskPriority,
     TaskStatus,
 )
+
+
+class BookingConflict(Exception):
+    pass
 
 
 class CareRepository:
@@ -59,8 +65,54 @@ class CareRepository:
     def list_service_requests(self) -> List[ServiceRequest]:
         return list(self.db.scalars(select(ServiceRequest)).all())
 
+    def is_slot_booked(
+        self, caregiver_user_id: int, scheduled_slot: str,
+        starts_at: Optional[datetime], ends_at: Optional[datetime],
+    ) -> bool:
+        conflicts = ServiceRequest.scheduled_slot == scheduled_slot
+        if starts_at is not None and ends_at is not None:
+            conflicts = or_(
+                conflicts,
+                and_(ServiceRequest.starts_at < ends_at, ServiceRequest.ends_at > starts_at),
+            )
+        return self.db.scalar(
+            select(ServiceRequest.id).where(
+                ServiceRequest.caregiver_user_id == caregiver_user_id,
+                ServiceRequest.status.in_(BOOKING_STATUSES),
+                conflicts,
+            ).limit(1)
+        ) is not None
+
     def save_service_request(self, req: ServiceRequest) -> ServiceRequest:
+        profile = self.db.scalar(
+            select(CaregiverProfile)
+            .where(CaregiverProfile.user_id == req.caregiver_user_id)
+            .with_for_update()
+        )
         self.db.add(req)
+        try:
+            self.db.flush()
+        except IntegrityError as exc:
+            self.db.rollback()
+            error = str(exc.orig)
+            if any(marker in error for marker in (
+                "uq_service_requests_booked_slot",
+                "ex_service_requests_caregiver_window",
+                "service_requests.caregiver_user_id, service_requests.scheduled_slot",
+                "Overlapping caregiver bookings",
+            )):
+                raise BookingConflict from exc
+            raise
+        if profile is not None:
+            active_slots = self.db.scalars(
+                select(ServiceRequest.scheduled_slot)
+                .where(
+                    ServiceRequest.caregiver_user_id == req.caregiver_user_id,
+                    ServiceRequest.status.in_(BOOKING_STATUSES),
+                )
+                .order_by(ServiceRequest.id)
+            )
+            profile.booked_slots = ",".join(active_slots)
         self.db.commit()
         self.db.refresh(req)
         return req

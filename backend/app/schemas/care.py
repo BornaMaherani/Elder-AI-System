@@ -1,6 +1,6 @@
 from datetime import datetime
 from typing import Optional
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 from app.models.domain import ServiceRequestStatus, TaskPriority, TaskStatus
 
@@ -35,6 +35,16 @@ class ServiceRequestCreate(BaseModel):
     caregiver_user_id: int
     scheduled_slot: str = Field(..., min_length=3, max_length=100)
     notes: Optional[str] = None
+    starts_at: Optional[AwareDatetime] = None
+    ends_at: Optional[AwareDatetime] = None
+
+    @model_validator(mode="after")
+    def validate_booking_window(self):
+        if (self.starts_at is None) != (self.ends_at is None):
+            raise ValueError("Provide both starts_at and ends_at.")
+        if self.starts_at is not None and self.ends_at <= self.starts_at:
+            raise ValueError("ends_at must be after starts_at.")
+        return self
 
 
 class ServiceRequestStatusUpdate(BaseModel):
@@ -49,6 +59,8 @@ class ServiceRequestResponse(BaseModel):
     scheduled_slot: str
     notes: Optional[str]
     status: ServiceRequestStatus
+    starts_at: Optional[AwareDatetime] = None
+    ends_at: Optional[AwareDatetime] = None
 
     model_config = ConfigDict(from_attributes=True)
 
