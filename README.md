@@ -29,6 +29,8 @@ Advanced AI features, automated alerts and advanced reporting are planned for la
 
 [Jira — Phase 2](https://kaaftarsjepeto.atlassian.net/issues?jql=project%20%3D%20KAN%20AND%20labels%20%3D%20phase-2)
 
+[Phase 2 delivery guide and demo](docs/kan-31.md)
+
 ## Development status
 
 The layered KAN-23 application and its database migrations share the same SQLAlchemy models.

@@ -1,0 +1,69 @@
+KAN-30 automated verification
+Baseline 855f5bc0df037a75a84ce06278938cc74cbfe60d
+Branch feature/KAN-30-system-integration-testing
+Run date 2026-12-02, Asia/Tehran
+Production build via Vite Preview
+
+CHROME
+  ok 1 e2e\phase2.spec.ts:45:1 › all three roles coordinate care with the real API (26.6s)
+  ok 2 e2e\phase2.spec.ts:307:1 › authentication, network errors, retry, logout, and reduced motion (5.4s)
+  2 passed (37.1s)
+
+MSEDGE
+  ok 1 e2e\phase2.spec.ts:45:1 › all three roles coordinate care with the real API (30.0s)
+  ok 2 e2e\phase2.spec.ts:307:1 › authentication, network errors, retry, logout, and reduced motion (5.3s)
+  2 passed (40.8s)
+
+FIREFOX
+  ok 1 e2e\phase2.spec.ts:45:1 › all three roles coordinate care with the real API (35.0s)
+  ok 2 e2e\phase2.spec.ts:307:1 › authentication, network errors, retry, logout, and reduced motion (5.0s)
+  2 passed (46.1s)
+
+WEBKIT
+  ok 1 e2e\phase2.spec.ts:45:1 › all three roles coordinate care with the real API (35.0s)
+  ok 2 e2e\phase2.spec.ts:307:1 › authentication, network errors, retry, logout, and reduced motion (5.3s)
+  2 passed (44.4s)
+
+POSTGRESQL
+  ok 1 e2e\phase2.spec.ts:45:1 › all three roles coordinate care with the real API (25.9s)
+  ok 2 e2e\phase2.spec.ts:307:1 › authentication, network errors, retry, logout, and reduced motion (5.1s)
+  2 passed (36.5s)
+
+AXE
+AXE welcome-mobile {"version":"4.14.1","findings":[]}
+AXE register-mobile {"version":"4.14.1","findings":[]}
+AXE login-mobile {"version":"4.14.1","findings":[]}
+AXE profile-mobile {"version":"4.14.1","findings":[]}
+AXE profiles-mobile {"version":"4.14.1","findings":[]}
+AXE search-mobile {"version":"4.14.1","findings":[]}
+AXE schedule-tablet {"version":"4.14.1","findings":[]}
+AXE assigned-tablet {"version":"4.14.1","findings":[]}
+AXE caregiver-tablet {"version":"4.14.1","findings":[]}
+AXE caregiver-mobile {"version":"4.14.1","findings":[]}
+AXE tasks-mobile {"version":"4.14.1","findings":[]}
+AXE request-mobile {"version":"4.14.1","findings":[]}
+AXE manager-desktop {"version":"4.14.1","findings":[]}
+AXE manager-mobile {"version":"4.14.1","findings":[]}
+AXE directory-desktop {"version":"4.14.1","findings":[]}
+AXE family-390 {"version":"4.14.1","findings":[]}
+AXE family-768 {"version":"4.14.1","findings":[]}
+AXE family-1280 {"version":"4.14.1","findings":[]}
+  ok 1 e2e\qa-axe.spec.ts:53:1 › all three roles coordinate care with the real API (33.6s)
+  1 passed (38.9s)
+
+BACKEND
+20 passed, 1 Starlette TestClient deprecation warning
+pip check: No broken requirements found
+CORS preflight: allowed 200, outside configured list 400
+
+POSTGRESQL DATA
+PostgreSQL 17.6
+Revision: kan29_caregivers_requests
+alembic check: No new upgrade operations detected
+Task status events: 1
+Service requests: 1 Submitted, 1 Completed, 1 Cancelled, 1 Rejected
+
+FRONTEND
+Production build passed; JS 104.42 kB gzip
+Lint: zero errors and seven existing Fast Refresh warnings
+Production npm audit: zero findings
