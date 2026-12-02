@@ -7,6 +7,7 @@ interface RegisterInput {
   username: string;
   password: string;
   role: UserRole;
+  manager_registration_code?: string;
   full_name: string;
   phone?: string;
 }
@@ -46,7 +47,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setNotice("نشست شما پایان یافته است. لطفاً دوباره وارد شوید.");
     };
     window.addEventListener(sessionExpiredEvent, expire);
-    return () => window.removeEventListener(sessionExpiredEvent, expire);
+    const syncSession = (event: StorageEvent) => {
+      if (event.storageArea === localStorage && (event.key === "access_token" || event.key === null)) {
+        window.location.reload();
+      }
+    };
+    window.addEventListener("storage", syncSession);
+    return () => {
+      window.removeEventListener(sessionExpiredEvent, expire);
+      window.removeEventListener("storage", syncSession);
+    };
   }, [logout]);
 
   useEffect(() => {

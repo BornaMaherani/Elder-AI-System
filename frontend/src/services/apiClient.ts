@@ -15,6 +15,7 @@ const fields: Record<string, string> = {
   full_name: "نام و نام خانوادگی", username: "نام کاربری", password: "رمز عبور", phone: "شماره تماس",
   age: "سن", contacts: "مخاطب مسئول", skills: "مهارت‌ها", available_slots: "زمان‌های آزاد", title: "عنوان",
   approx_zone: "محدوده", due_time: "تاریخ و ساعت انجام", scheduled_slot: "بازهٔ خدمت", experience_years: "سابقه",
+  manager_registration_code: "کد ثبت‌نام مسئول مرکز",
 };
 
 export class ApiError extends Error {

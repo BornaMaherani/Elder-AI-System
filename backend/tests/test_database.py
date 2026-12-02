@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
@@ -9,6 +10,7 @@ from sqlalchemy import inspect, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 
+from app.core.config import settings
 from app.db import database
 from app.main import app
 from app.models.domain import Base, TaskStatus, TaskStatusEvent, UserRole
@@ -33,9 +35,10 @@ def binding(monkeypatch):
 
 def register_and_login(client, username, role):
     data = {"username": username, "password": "Synthetic123!"}
-    registration = client.post(
-        "/api/auth/register", json={**data, "role": role.value, "full_name": "Test User"},
-    )
+    registration_data = {**data, "role": role.value, "full_name": "Test User"}
+    if role == UserRole.CENTER_MANAGER:
+        registration_data["manager_registration_code"] = settings.MANAGER_REGISTRATION_CODE.get_secret_value()
+    registration = client.post("/api/auth/register", json=registration_data)
     assert registration.status_code == 201, registration.text
     login = client.post("/api/auth/login", json=data)
     assert login.status_code == 200, login.text
@@ -151,3 +154,19 @@ def test_migrated_app_preserves_routes_and_enforces_calendar_constraints(binding
                 conn.execute(text(
                     "UPDATE service_requests SET family_user_id=:id WHERE id=:request"
                 ), {"id": caregiver_id, "request": first})
+
+
+def test_parallel_failed_logins_apply_the_account_lock(binding):
+    with TestClient(app) as client:
+        register_and_login(client, "concurrent_login", UserRole.FAMILY)
+        credentials = {"username": "concurrent_login", "password": "Incorrect-password"}
+
+        def attempt(_index):
+            return client.post("/api/auth/login", json=credentials).status_code
+
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            results = list(pool.map(attempt, range(6)))
+        assert sorted(results) == [401] * 5 + [423]
+        assert client.post("/api/auth/login", json={
+            **credentials, "password": "Synthetic123!",
+        }).status_code == 423

@@ -1,9 +1,12 @@
 from datetime import datetime, timedelta, timezone
+from secrets import compare_digest
+
 from fastapi import HTTPException, status
 
 from app.core.config import settings
 from app.core.security import create_access_token, hash_password, verify_password
-from app.repositories.user_repo import UserRepository
+from app.models.domain import UserRole
+from app.repositories.user_repo import DuplicateUsername, UserRepository
 from app.schemas.auth import TokenResponse, UserLoginRequest, UserRegisterRequest, UserResponse
 
 
@@ -12,24 +15,31 @@ class AuthService:
         self.user_repo = user_repo
 
     def register(self, payload: UserRegisterRequest) -> UserResponse:
-        existing = self.user_repo.get_by_username(payload.username)
-        if existing:
+        if payload.role == UserRole.CENTER_MANAGER:
+            expected = settings.MANAGER_REGISTRATION_CODE
+            supplied = payload.manager_registration_code
+            if expected is None or supplied is None or not compare_digest(
+                expected.get_secret_value().encode(), supplied.get_secret_value().encode()
+            ):
+                raise HTTPException(403, "برای ساخت حساب مسئول مرکز، کد معتبر ثبت‌نام لازم است.")
+
+        try:
+            user = self.user_repo.create(
+                username=payload.username,
+                password_hash=hash_password(payload.password),
+                role=payload.role,
+                full_name=payload.full_name,
+                phone=payload.phone,
+            )
+        except DuplicateUsername as exc:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="نام کاربری قبلاً ثبت شده است.",
-            )
-        hashed = hash_password(payload.password)
-        user = self.user_repo.create(
-            username=payload.username,
-            password_hash=hashed,
-            role=payload.role,
-            full_name=payload.full_name,
-            phone=payload.phone,
-        )
+            ) from exc
         return UserResponse.model_validate(user)
 
     def login(self, payload: UserLoginRequest) -> TokenResponse:
-        user = self.user_repo.get_by_username(payload.username)
+        user = self.user_repo.lock_for_login(payload.username)
         if not user:
             self.user_repo.log_security_event(
                 payload.username, "LOGIN_FAILED_UNKNOWN_USER", "Unknown username login attempt."

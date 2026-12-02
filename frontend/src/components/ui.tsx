@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { FormEvent, InputHTMLAttributes, ReactNode, SelectHTMLAttributes } from "react";
 import {
   AlertCircle, ArrowRight, Check, ChevronLeft, Clock3, HeartHandshake, Inbox, LoaderCircle, X,
@@ -139,22 +139,22 @@ export function ActionForm({ action, submit, children, className = "form", tone 
   </form>;
 }
 
-export function Modal({ title, close, centered = false, children }: {
-  title: string; close: () => void; centered?: boolean; children: ReactNode;
+export function Modal({ title, close, opener, centered = false, children }: {
+  title: string; close: () => void; opener: HTMLElement; centered?: boolean; children: ReactNode;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const heading = useId();
   const [closing, setClosing] = useState(false);
   const timer = useRef<number | undefined>(undefined);
   useEffect(() => {
-    const opener = document.activeElement;
     const element = dialog.current;
     element?.showModal();
     return () => {
       element?.close();
-      if (opener instanceof HTMLElement) opener.focus();
+      if (opener.isConnected) opener.focus();
       window.clearTimeout(timer.current);
     };
-  }, []);
+  }, [opener]);
   function dismiss() {
     if (closing) return;
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) close();
@@ -163,10 +163,10 @@ export function Modal({ title, close, centered = false, children }: {
       timer.current = window.setTimeout(close, 180);
     }
   }
-  return <dialog ref={dialog} className={`${centered ? "centered" : "sheet"}${closing ? " closing" : ""}`} aria-labelledby="modal-heading"
+  return <dialog ref={dialog} className={`${centered ? "centered" : "sheet"}${closing ? " closing" : ""}`} aria-labelledby={heading}
     onCancel={(event) => { event.preventDefault(); dismiss(); }}
     onClick={(event) => { if (event.target === event.currentTarget) dismiss(); }}>
-    <div className="dialog-content"><header><h2 id="modal-heading">{title}</h2><button className="icon-btn" onClick={dismiss} aria-label="بستن"><X size={20} /></button></header>{children}</div>
+    <div className="dialog-content"><header><h2 id={heading}>{title}</h2><button className="icon-btn" onClick={dismiss} aria-label="بستن"><X size={20} /></button></header>{children}</div>
   </dialog>;
 }
 

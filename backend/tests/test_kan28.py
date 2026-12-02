@@ -108,9 +108,11 @@ def exercise_acceptance(client):
     recipient_id = record["id"]
     profile_path = f"/api/profiles/{recipient_id}"
     contacts_path = f"{profile_path}/contacts"
+    daily_report = {"recipient_id": recipient_id, "report_text": "Synthetic care report"}
     assert len(assert_status(client.get(contacts_path, headers=family), 200)) == 1
     assert_status(client.patch(profile_path, headers=family, json={"required_activities": "Walk"}), 200)
     assert_status(client.get(f"{profile_path}/care", headers=caregiver), 403)
+    assert_status(client.post("/api/daily-reports", headers=caregiver, json=daily_report), 403)
     assert_status(client.post("/api/tasks", headers=caregiver, json={
         "recipient_id": recipient_id, "assigned_caregiver_id": caregiver_id,
         "title": "Synthetic medication", "task_type": "medication",
@@ -134,6 +136,8 @@ def exercise_acceptance(client):
     care_info = assert_status(client.get(f"{profile_path}/care", headers=caregiver), 200)
     assert care_info["required_activities"] == "Walk"
     assert set(care_info).isdisjoint({"contacts", "emergency_contacts", "family_user_id"})
+    assert_status(client.post("/api/daily-reports", headers=other_caregiver, json=daily_report), 403)
+    assert_status(client.post("/api/daily-reports", headers=caregiver, json=daily_report), 201)
 
     # 22:30 UTC is already the following calendar day in Tehran.
     walking_due = "2020-12-01T22:30:00Z"
