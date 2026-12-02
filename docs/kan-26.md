@@ -22,7 +22,7 @@ npm run dev
 
 Open [the frontend](http://localhost:5173) and check [database health](http://127.0.0.1:8000/health/db). FastAPI runs the Alembic migrations during startup. The Vite dev server proxies `/api` to the backend. Set `ELDER_API_PROXY` before starting Vite to use a different local origin. A deployed build expects the UI and `/api` on the same origin, with unknown frontend paths served from `index.html`. Set `VITE_API_URL` at build time for an explicitly configured cross-origin API and configure the allowed origin on the API.
 
-For a demo, create a manager and a family account via registration with synthetic details. Sign in as manager and register a caregiver account and profile with skills, zone and named availability. From the family account create a care profile, find the caregiver and request a named slot. Sign in as that caregiver in a separate browser profile and accept it. The family can now assign a task to that caregiver. Create a test task with an elapsed Tehran time to exercise status updates. Use the same request to demonstrate start, completion and the manager calendar.
+For a demo, create a manager and a family account via registration with synthetic details. Use the [current setup instructions](../README.md#frontend-setup) to configure manager enrollment. Sign in as manager and register a caregiver account and profile with skills, zone and named availability. From the family account create a care profile, find the caregiver and request a named slot. Sign in as that caregiver in a separate browser profile and accept it. The family can now assign a task to that caregiver. Create a test task with an elapsed Tehran time to exercise status updates. Use the same request to demonstrate start, completion and the manager calendar.
 
 ## Routes, Figma and REST calls
 
@@ -55,7 +55,7 @@ Authenticated paths below are relative to `/dashboard/family`, `/dashboard/careg
 
 ## Scope and compatibility
 
-- The existing registration endpoint accepts all three roles. Atomic manager registration creates a caregiver account with its care profile. A caregiver who self-registers can authenticate and will see an explanation until a manager provisions a profile.
+- The registration endpoint accepts all three roles. KAN-30 added a server-configured enrollment code for managers. The manager's atomic caregiver registration creates a caregiver account with its care profile. A caregiver who self-registers can authenticate and will see an explanation until a manager provisions a profile.
 - The backend stores an editable named availability list separately from bookings. The UI shows booked slots and retains currently booked labels when saving availability. The API controls overlap, transitions and authorization. A completed booking remains in the schedule as defined by KAN-29.
 - Manager visibility follows the server's manager role scope. The service has no per-center tenancy assignment layer. The family dashboard starts on the first owned care profile and offers a profile selector for households with more than one profile.
 - Account editing and password recovery require backend support. AI matching and summaries, automated notifications, ratings, advanced reporting and payment remain outside this frontend's scope. A prototype role switch is omitted from production navigation.

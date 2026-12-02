@@ -18,8 +18,8 @@ from app.models.domain import (
     UserRole,
     utcnow,
 )
-from app.repositories.care_repo import BookingConflict, CareRepository, DuplicateUsername
-from app.repositories.user_repo import UserRepository
+from app.repositories.care_repo import BookingConflict, CareRepository
+from app.repositories.user_repo import DuplicateUsername, UserRepository
 from app.schemas.care import (
     CareContactCreate,
     CareContactUpdate,
@@ -669,6 +669,7 @@ class CareCoordinationService:
         return self.care_repo.save_task(task)
 
     def submit_daily_report(self, caregiver_user: User, data: DailyReportCreate) -> DailyReport:
+        self.get_recipient_for_caregiver(caregiver_user, data.recipient_id)
         report = DailyReport(
             recipient_id=data.recipient_id,
             caregiver_user_id=caregiver_user.id,

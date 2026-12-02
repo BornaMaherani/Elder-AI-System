@@ -18,5 +18,5 @@ class MockNotificationAdapter(NotificationAdapter):
     def send_alert(self, recipient_contact: str, title: str, message: str) -> bool:
         record = {"to": recipient_contact, "title": title, "message": message}
         self.sent_messages.append(record)
-        logger.warning("[URGENT NOTIFICATION] To=%s | %s: %s", recipient_contact, title, message)
+        logger.debug("Mock notification recorded.")
         return True

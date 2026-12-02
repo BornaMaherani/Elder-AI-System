@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   CalendarDays, ClipboardList, Heart, House, ListChecks, Search, UserRound, UsersRound, Bell, Check, X,
 } from "lucide-react";
@@ -35,7 +35,7 @@ export function Workspace() {
     const timeout = window.setTimeout(() => setToast(undefined), toast.warning ? 9000 : 5000);
     return () => window.clearTimeout(timeout);
   }, [toast]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     window.scrollTo(0, 0);
     main.current?.querySelector("h1")?.focus({ preventScroll: true });
   }, [pathname]);
@@ -45,7 +45,9 @@ export function Workspace() {
     <a className="skip" href="#content">رفتن به محتوای اصلی</a>
     <div className="workspace">
       <aside className="sidebar">
-        <Link className="sidebar-brand" to={base}><Brand small /><span>همراه مراقبت<small>{roles[user.role]}</small></span></Link>
+        <Link className="sidebar-brand" to={base} aria-label={`همراه مراقبت، خانهٔ پنل ${roles[user.role]}`}>
+          <Brand small /><span>همراه مراقبت<small>{roles[user.role]}</small></span>
+        </Link>
         <nav aria-label="ناوبری اصلی">
           {[...tabs[user.role], { label: "حساب من", icon: UserRound, path: "/account" }].map(({ path, label, icon: Icon }) =>
             <NavLink key={path} to={base + path} end={!path}>

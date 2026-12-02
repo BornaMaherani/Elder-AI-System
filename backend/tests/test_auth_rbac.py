@@ -4,7 +4,8 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.core.security import verify_password
+from app.core.config import settings
+from app.core.security import create_access_token, verify_password
 from app.db.database import Base, get_db
 from app.main import app
 from app.models.domain import User
@@ -37,7 +38,7 @@ def setup_clean_db():
 client = TestClient(app)
 
 
-def register_user(username: str, password: str, role: str, full_name: str):
+def register_user(username: str, password: str, role: str, full_name: str, **fields):
     return client.post(
         "/api/auth/register",
         json={
@@ -46,6 +47,7 @@ def register_user(username: str, password: str, role: str, full_name: str):
             "role": role,
             "full_name": full_name,
             "phone": "09120000000",
+            **fields,
         },
     )
 
@@ -88,7 +90,11 @@ def test_invalid_login_and_lockout_after_five_failures():
 def test_server_side_rbac_enforcement_across_all_three_roles():
     register_user("fam_user", "Pass1234!", "family", "خانواده نمونه")
     register_user("cg_user", "Pass1234!", "caregiver", "مراقب نمونه")
-    register_user("mgr_user", "Pass1234!", "center_manager", "مسئول مرکز")
+    manager = register_user(
+        "mgr_user", "Pass1234!", "center_manager", "مسئول مرکز",
+        manager_registration_code=settings.MANAGER_REGISTRATION_CODE.get_secret_value(),
+    )
+    assert manager.status_code == 201
 
     fam_token = login_user("fam_user", "Pass1234!").json()["access_token"]
     cg_token = login_user("cg_user", "Pass1234!").json()["access_token"]
@@ -130,3 +136,41 @@ def test_horizontal_idor_prevention_between_families():
         headers={"Authorization": f"Bearer {token_b}"},
     )
     assert idor_attempt.status_code == 403
+
+
+def test_manager_enrollment_requires_configured_code(monkeypatch):
+    code = settings.MANAGER_REGISTRATION_CODE.get_secret_value()
+    data = ("manager_signup", "Example-password!", "center_manager", "مسئول نمونه")
+    assert register_user(*data).status_code == 403
+    with monkeypatch.context() as disabled:
+        disabled.setattr(settings, "MANAGER_REGISTRATION_CODE", None)
+        assert register_user(*data, manager_registration_code=code).status_code == 403
+    result = register_user(*data, manager_registration_code=code)
+    assert result.status_code == 201
+    assert code not in result.text
+    assert register_user(*data, manager_registration_code=code).status_code == 409
+
+
+def test_invalid_credentials_payload_omits_input():
+    password = "آ" * 37
+    invalid = register_user("invalid_length", password, "family", "کاربر نمونه")
+    assert invalid.status_code == 422
+    assert invalid.json()["detail"][0]["loc"] == ["body", "password"]
+    assert "input" not in invalid.json()["detail"][0]
+    assert password not in invalid.text
+    assert login_user("invalid_length", password).status_code == 422
+    assert register_user("invalid_role", "Example-password!", "unknown", "کاربر نمونه").status_code == 422
+    assert login_user("unknown_user", "Example-password!").status_code == 401
+
+
+def test_session_rejects_malformed_and_expired_tokens(monkeypatch):
+    account = register_user("session_user", "Example-password!", "family", "کاربر نمونه")
+    user_id = account.json()["id"]
+    valid_token = login_user("session_user", "Example-password!").json()["access_token"]
+    assert client.get("/api/auth/me", headers={"Authorization": f"Bearer {valid_token}"}).status_code == 200
+    monkeypatch.setattr(settings, "ACCESS_TOKEN_EXPIRE_MINUTES", -1)
+    expired_token = create_access_token(user_id, "session_user", "family")
+    for token in ("invalid-token", expired_token):
+        response = client.get("/api/auth/me", headers={"Authorization": f"Bearer {token}"})
+        assert response.status_code == 401
+        assert token not in response.text

@@ -9,7 +9,7 @@ from sqlalchemy import select, text
 
 from app.core.security import verify_password
 from app.main import app
-from app.models.domain import ServiceRequest, ServiceRequestStatus, User, UserRole
+from app.models.domain import CaregiverProfile, ServiceRequest, ServiceRequestStatus, User, UserRole
 from test_database import binding, register_and_login
 
 
@@ -80,6 +80,32 @@ def login_headers(client, username, password="CaregiverPass123!"):
         200,
     )
     return {"Authorization": f"Bearer {res['access_token']}"}
+
+
+def test_caregiver_registration_rolls_back_if_profile_insert_fails(binding):
+    engine, sessions = binding
+    with TestClient(app, raise_server_exceptions=False) as client:
+        _, manager = register_and_login(client, "rollback_manager", UserRole.CENTER_MANAGER)
+        with engine.begin() as conn:
+            conn.exec_driver_sql("""
+                CREATE TRIGGER reject_test_profile BEFORE INSERT ON caregiver_profiles
+                BEGIN
+                    SELECT RAISE(ABORT, 'Synthetic profile write failure');
+                END
+            """)
+        payload = {
+            "username": "rollback_caregiver", "password": "Synthetic123!",
+            "full_name": "Test Caregiver", "skills": "Elder care", "experience_years": 2,
+            "approx_zone": "Example area", "available_slots": "Monday morning",
+        }
+        endpoint = "/api/center/caregivers/register"
+        assert client.post(endpoint, headers=manager, json=payload).status_code == 500
+        with sessions() as session:
+            assert session.scalar(select(User).where(User.username == payload["username"])) is None
+            assert session.scalar(select(CaregiverProfile)) is None
+        with engine.begin() as conn:
+            conn.exec_driver_sql("DROP TRIGGER reject_test_profile")
+        assert client.post(endpoint, headers=manager, json=payload).status_code == 201
 
 
 def test_center_manager_caregiver_management_and_auth_reuse(api, binding):

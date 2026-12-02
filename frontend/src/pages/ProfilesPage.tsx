@@ -37,7 +37,7 @@ export function ProfilePage() {
   const { id } = useParams();
   const resource = useResource<Profile>(`/profiles/${id}`);
   const notify = useNotify();
-  const [dialog, setDialog] = useState<{ kind: "new" | "edit" | "delete"; contact?: Contact }>();
+  const [dialog, setDialog] = useState<{ kind: "new" | "edit" | "delete"; opener: HTMLButtonElement; contact?: Contact }>();
   const path = `/profiles/${id}/contacts`;
   async function saveContact(data: FormData) {
     if (dialog?.kind === "delete") {
@@ -66,17 +66,18 @@ export function ProfilePage() {
               <div className="record-body"><h3>{contact.full_name || contactTypes[contact.contact_type]}</h3>
                 <p>{contact.relationship_to_recipient && `${contact.relationship_to_recipient} · `}<bdi>{contact.phone}</bdi></p>
               </div>
-              <button type="button" className="icon-btn" aria-label="ویرایش مخاطب" onClick={() => setDialog({ kind: "edit", contact })}><Pencil size={17} /></button>
+              <button type="button" className="icon-btn" aria-label="ویرایش مخاطب" onClick={(event) => setDialog({ kind: "edit", contact, opener: event.currentTarget })}><Pencil size={17} /></button>
               <button type="button" className="icon-btn" aria-label="حذف مخاطب" disabled={profile.contacts.length < 2}
                 title={profile.contacts.length < 2 ? "پرونده باید حداقل یک مخاطب داشته باشد." : undefined}
-                onClick={() => setDialog({ kind: "delete", contact })}><Trash2 size={17} /></button>
+                onClick={(event) => setDialog({ kind: "delete", contact, opener: event.currentTarget })}><Trash2 size={17} /></button>
             </article>)}
-            <button type="button" className="btn secondary" onClick={() => setDialog({ kind: "new" })}><Plus size={18} />افزودن مخاطب</button>
+            <button type="button" className="btn secondary" onClick={(event) => setDialog({ kind: "new", opener: event.currentTarget })}><Plus size={18} />افزودن مخاطب</button>
           </div>
         </Section>
       </div>
     </>}</DataState>
-    {dialog && <Modal title={dialog.kind === "delete" ? "حذف مخاطب" : dialog.kind === "edit" ? "ویرایش مخاطب" : "افزودن مخاطب"} close={() => setDialog(undefined)}>
+    {dialog && <Modal title={dialog.kind === "delete" ? "حذف مخاطب" : dialog.kind === "edit" ? "ویرایش مخاطب" : "افزودن مخاطب"}
+      close={() => setDialog(undefined)} opener={dialog.opener}>
       <ActionForm action={saveContact} submit={dialog.kind === "delete" ? "تأیید حذف" : "ذخیرهٔ مخاطب"} tone={dialog.kind === "delete" ? "danger" : "primary"}>
         {dialog.kind === "delete" ? <p>این مخاطب از پرونده حذف می‌شود.</p> : <ContactFields contact={dialog.contact} />}
       </ActionForm>

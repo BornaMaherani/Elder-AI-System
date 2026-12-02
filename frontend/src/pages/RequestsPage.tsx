@@ -191,11 +191,12 @@ export function RequestPage() {
   const { user } = useAuth();
   const { id } = useParams();
   const notify = useNotify();
-  const [action, setAction] = useState<Action>();
+  const [dialog, setDialog] = useState<{ action: Action; opener: HTMLButtonElement }>();
   const endpoint = `/care-requests/${id}`;
   const resource = useResource<CareRequest>(endpoint);
   const role = user?.role ?? "family";
   async function submit(data: FormData) {
+    const action = dialog?.action;
     if (!action) return;
     if (action === "start" || action === "complete") {
       await write(`${endpoint}/status`, "PATCH", { status: action === "start" ? "In Progress" : "Completed" });
@@ -203,7 +204,7 @@ export function RequestPage() {
       await write(`${endpoint}/${action}`, "PUT", action === "accept" ? undefined : { reason: optional(data, "reason") });
     }
     notify(actions[action].message);
-    setAction(undefined);
+    setDialog(undefined);
     resource.reload();
   }
   return <Screen title={resource.data ? `درخواست خدمت ${number(resource.data.id)}` : "جزئیات درخواست"} back={`/dashboard/${role}/requests`}>
@@ -229,18 +230,18 @@ export function RequestPage() {
               <ol className="timeline panel">{steps.map((step, index) => <li key={step} data-done={index <= current} aria-current={index === current ? "step" : undefined}>
                 <span>{number(index + 1)}</span>{requestStatuses[step]}</li>)}</ol>}
             <div className="actions">
-              {caregiverAction && <button className="btn primary" onClick={() => setAction(caregiverAction)}>{actions[caregiverAction].label}</button>}
-              {role === "caregiver" && request.status === "Submitted" && <button className="btn danger" onClick={() => setAction("reject")}>رد درخواست</button>}
-              {cancellable[role].includes(request.status) && <button className="btn danger" onClick={() => setAction("cancel")}>لغو درخواست</button>}
+              {caregiverAction && <button className="btn primary" onClick={(event) => setDialog({ action: caregiverAction, opener: event.currentTarget })}>{actions[caregiverAction].label}</button>}
+              {role === "caregiver" && request.status === "Submitted" && <button className="btn danger" onClick={(event) => setDialog({ action: "reject", opener: event.currentTarget })}>رد درخواست</button>}
+              {cancellable[role].includes(request.status) && <button className="btn danger" onClick={(event) => setDialog({ action: "cancel", opener: event.currentTarget })}>لغو درخواست</button>}
             </div>
           </Section>
         </div>
       </>;
     }}</DataState>
-    {action && <Modal title={actions[action].label} close={() => setAction(undefined)}>
-      <ActionForm action={submit} submit="تأیید" tone={action === "reject" || action === "cancel" ? "danger" : "primary"}>
-        <p>آیا «{actions[action].label}» را تأیید می‌کنید؟</p>
-        {(action === "reject" || action === "cancel") && <TextField name="reason" label="دلیل (اختیاری)" maxLength={1000} />}
+    {dialog && <Modal title={actions[dialog.action].label} close={() => setDialog(undefined)} opener={dialog.opener}>
+      <ActionForm action={submit} submit="تأیید" tone={dialog.action === "reject" || dialog.action === "cancel" ? "danger" : "primary"}>
+        <p>آیا «{actions[dialog.action].label}» را تأیید می‌کنید؟</p>
+        {(dialog.action === "reject" || dialog.action === "cancel") && <TextField name="reason" label="دلیل (اختیاری)" maxLength={1000} />}
       </ActionForm>
     </Modal>}
   </Screen>;

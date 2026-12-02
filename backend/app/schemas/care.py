@@ -5,6 +5,7 @@ from typing import Annotated, Literal, Optional
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 
 from app.models.domain import ServiceRequestStatus, TaskPriority, TaskStatus
+from app.schemas.auth import RegistrationPassword
 
 
 PersonName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=120)]
@@ -402,7 +403,7 @@ class CaregiverRegisterRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     username: str = Field(..., min_length=3, max_length=64, pattern=r"^[a-zA-Z0-9_.-]+$")
-    password: str = Field(..., min_length=8, max_length=128)
+    password: RegistrationPassword
     full_name: PersonName
     phone: Optional[str] = Field(default=None, max_length=32)
     skills: str | list[str]

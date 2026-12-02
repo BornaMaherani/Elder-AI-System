@@ -37,4 +37,5 @@ def decode_access_token(token: str) -> Dict[str, Any]:
         token,
         settings.JWT_SECRET_KEY,
         algorithms=[settings.JWT_ALGORITHM],
+        options={"require": ["sub", "iat", "exp"]},
     )

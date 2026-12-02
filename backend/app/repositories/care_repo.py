@@ -18,13 +18,10 @@ from app.models.domain import (
     User,
     UserRole,
 )
+from app.repositories.user_repo import DuplicateUsername
 
 
 class BookingConflict(Exception):
-    pass
-
-
-class DuplicateUsername(Exception):
     pass
 
 

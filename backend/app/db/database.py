@@ -33,7 +33,9 @@ def build_engine(url: str):
     connection_options = (
         {"check_same_thread": False} if database_url.get_backend_name() == "sqlite" else {}
     )
-    db_engine = create_engine(database_url, connect_args=connection_options, pool_pre_ping=True)
+    db_engine = create_engine(
+        database_url, connect_args=connection_options, pool_pre_ping=True, hide_parameters=True
+    )
     if database_url.get_backend_name() == "sqlite":
         event.listen(db_engine, "connect", _enable_foreign_keys)
     return db_engine

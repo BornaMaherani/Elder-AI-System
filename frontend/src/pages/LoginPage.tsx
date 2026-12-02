@@ -34,7 +34,7 @@ export function CredentialsFields({ newAccount = false }: { newAccount?: boolean
       minLength={newAccount ? 3 : undefined} maxLength={64} pattern={newAccount ? "[A-Za-z0-9_.\\-]+" : undefined} />
     <div className="password-field">
       <Field name="password" label="رمز عبور" dir="ltr" type={visible ? "text" : "password"} required
-        minLength={newAccount ? 8 : undefined} maxLength={128} autoComplete={newAccount ? "new-password" : "current-password"} />
+        minLength={newAccount ? 8 : undefined} maxLength={72} autoComplete={newAccount ? "new-password" : "current-password"} />
       <button type="button" className="icon-btn password-toggle" aria-label={visible ? "پنهان کردن رمز عبور" : "نمایش رمز عبور"}
         onClick={() => setVisible((previous) => !previous)}>{visible ? <EyeOff size={19} /> : <Eye size={19} />}</button>
     </div>
@@ -57,7 +57,10 @@ export function LoginPage({ registration = false }: { registration?: boolean }) 
       const phone = localPhone(field(data, "phone"));
       if (phone && !/^\+?[0-9]{8,15}$/.test(phone)) throw new Error("شماره تماس معتبر را وارد کنید.");
       if (new TextEncoder().encode(password).length > 72) throw new Error("رمز عبور را کوتاه‌تر کنید.");
-      await register({ username, password, role, full_name: field(data, "full_name"), phone: phone || undefined });
+      await register({
+        username, password, role, full_name: field(data, "full_name"), phone: phone || undefined,
+        manager_registration_code: role === "center_manager" ? field(data, "manager_registration_code") : undefined,
+      });
       navigate("/login", { replace: true, state: { created: true } });
       return;
     }
@@ -80,6 +83,8 @@ export function LoginPage({ registration = false }: { registration?: boolean }) 
         </div></fieldset>}
         <div className="panel auth-fields">{registration && <Field label="نام و نام خانوادگی" name="full_name" required minLength={2} maxLength={120} autoComplete="name" />}
         {registration && <Field label="شماره تماس (اختیاری)" name="phone" type="tel" dir="ltr" maxLength={32} autoComplete="tel" />}
+        {registration && role === "center_manager" && <Field label="کد ثبت‌نام مسئول مرکز"
+          name="manager_registration_code" type="password" dir="ltr" required maxLength={256} autoComplete="off" />}
         <CredentialsFields newAccount={registration} /></div>
       </ActionForm>
       <p className="auth-alternate">{registration ? "قبلاً ثبت‌نام کرده‌اید؟" : "حساب کاربری ندارید؟"}{" "}
@@ -91,7 +96,7 @@ export function LoginPage({ registration = false }: { registration?: boolean }) 
 export function AccountPage() {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
-  const [confirm, setConfirm] = useState(false);
+  const [logoutOpener, setLogoutOpener] = useState<HTMLButtonElement>();
   if (!user) return null;
   return <Screen title="حساب من">
     <section className="hero account-hero"><UserRound size={29} /><div><h2>{user.full_name}</h2><p>{roles[user.role]}</p></div></section>
@@ -99,11 +104,11 @@ export function AccountPage() {
       <div><dt>نام کاربری</dt><dd><bdi>{user.username}</bdi></dd></div>
       <div><dt>شماره تماس</dt><dd><bdi>{user.phone || "ثبت نشده"}</bdi></dd></div>
     </dl>
-    <button className="btn danger" onClick={() => setConfirm(true)}><LogOut size={18} />خروج از حساب</button>
-    {confirm && <Modal title="خروج از حساب کاربری" close={() => setConfirm(false)} centered>
+    <button className="btn danger" onClick={(event) => setLogoutOpener(event.currentTarget)}><LogOut size={18} />خروج از حساب</button>
+    {logoutOpener && <Modal title="خروج از حساب کاربری" close={() => setLogoutOpener(undefined)} opener={logoutOpener} centered>
       <p>از حساب خود خارج می‌شوید؟</p><div className="split">
         <button className="btn danger" onClick={() => { logout(); navigate("/login", { replace: true }); }}>خروج</button>
-        <button className="btn secondary" onClick={() => setConfirm(false)}>ماندن در حساب</button>
+        <button className="btn secondary" onClick={() => setLogoutOpener(undefined)}>ماندن در حساب</button>
       </div>
     </Modal>}
   </Screen>;

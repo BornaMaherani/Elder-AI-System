@@ -47,8 +47,15 @@ test("all three roles coordinate care with the real API", async ({ browser, page
   const familyUser = `family_${unique}`;
   const managerUser = `manager_${unique}`;
   const caregiverUser = `caregiver_${unique}`;
-  await register(request, "center_manager", managerUser, "مدیر نمونه");
   const managerPage = await browser.newPage({ baseURL, viewport: { width: 1280, height: 900 }, locale: "fa-IR" });
+  await managerPage.goto("/register");
+  await managerPage.getByRole("radio", { name: "مسئول مرکز" }).check();
+  await input(managerPage, "full_name").fill("مدیر نمونه");
+  await input(managerPage, "username").fill(managerUser);
+  await input(managerPage, "password").fill(password);
+  await input(managerPage, "manager_registration_code").fill(process.env.ELDER_TEST_MANAGER_CODE!);
+  await managerPage.getByRole("button", { name: "ساخت حساب کاربری" }).click();
+  await expect(managerPage).toHaveURL(/\/login$/);
   await login(managerPage, managerUser, manager);
   await managerPage.getByRole("link", { name: "ثبت مراقب جدید" }).click();
   await input(managerPage, "full_name").fill("ندا مراقب نمونه");
@@ -131,7 +138,9 @@ test("all three roles coordinate care with the real API", async ({ browser, page
   await screenshot(page, "profiles-mobile");
 
   await page.getByRole("link", { name: "خدمات", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "یافتن مراقب", level: 1 })).toBeFocused();
   await input(page, "q").fill("بی‌نتیجه");
+  await expect(input(page, "q")).toHaveValue("بی‌نتیجه");
   await page.getByRole("button", { name: "جست‌وجوی مراقب" }).click();
   await expect(page.getByText("مراقب منطبق با جست‌وجو پیدا نشد")).toBeVisible();
   await input(page, "skill").fill("همراهی سالمند");
@@ -271,6 +280,11 @@ test("all three roles coordinate care with the real API", async ({ browser, page
     await page.setViewportSize({ width, height: 900 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
     expect(await page.evaluate(() => getComputedStyle(document.documentElement).direction)).toBe("rtl");
+    await expect(page.locator("html")).toHaveAttribute("lang", "fa");
+    expect(await page.evaluate(async () => {
+      await document.fonts.ready;
+      return [...document.fonts].some((font) => font.family.includes("Vazirmatn") && font.status === "loaded");
+    })).toBe(true);
     const nav = await page.getByRole("navigation", { name: "ناوبری اصلی" }).boundingBox();
     if (width >= 768) expect(nav!.x).toBeGreaterThan(width - 240);
     else expect(nav!.y).toBeGreaterThan(800);
@@ -290,7 +304,7 @@ test("all three roles coordinate care with the real API", async ({ browser, page
   await managerPage.close();
 });
 
-test("authentication, network errors, retry, logout, and reduced motion", async ({ page, request }) => {
+test("authentication, network errors, retry, logout, and reduced motion", async ({ page, request, context }) => {
   const username = `login_${token()}`;
   const locked = `lock_${token()}`;
   await register(request, "family", username, "کاربر آزمایشی");
@@ -312,12 +326,14 @@ test("authentication, network errors, retry, logout, and reduced motion", async 
   await page.getByRole("link", { name: "بازگشت به خانه" }).click();
   await page.reload();
   await expect(page.getByRole("heading", { name: /سلام کاربر آزمایشی/ })).toBeVisible();
-  await page.route("**/api/profiles", (route) => route.abort());
+  let failNetwork = true;
+  await page.route("**/api/profiles", (route) => failNetwork ? route.abort() : route.continue());
   await page.getByRole("link", { name: "عزیزان من" }).click();
   await expect(page.getByRole("alert")).toContainText("ارتباط با سرور برقرار نشد");
-  await page.unroute("**/api/profiles");
+  failNetwork = false;
   await page.getByRole("button", { name: "تلاش دوباره" }).click();
   await expect(page.getByText("هنوز پرونده‌ای ثبت نشده است")).toBeVisible();
+  await page.unroute("**/api/profiles");
 
   await page.route("**/api/profiles", (route) => route.fulfill({ status: 500, json: { detail: "Server failure" } }));
   await page.reload();
@@ -332,9 +348,14 @@ test("authentication, network errors, retry, logout, and reduced motion", async 
   await page.keyboard.press("Escape");
   await expect(dialog).not.toBeVisible();
   await expect(page.getByRole("button", { name: "خروج از حساب", exact: true })).toBeFocused();
+  const secondTab = await context.newPage();
+  await secondTab.goto(family);
+  await expect(secondTab.getByRole("heading", { name: /سلام کاربر آزمایشی/ })).toBeVisible();
   await page.getByRole("button", { name: "خروج از حساب", exact: true }).click();
   await dialog.getByRole("button", { name: "خروج", exact: true }).click();
   await expect(page).toHaveURL(/\/login$/);
+  await expect(secondTab).toHaveURL(/\/login$/);
+  await secondTab.close();
   expect(await page.evaluate(() => localStorage.getItem("access_token"))).toBeNull();
 
   await page.evaluate(() => localStorage.setItem("access_token", "expired-test-token"));
